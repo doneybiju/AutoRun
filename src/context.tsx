@@ -40,23 +40,35 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const handleRun = (id: string) => {
-    api.runBlock(id).then(refresh).catch((e: any) => {
-      console.error('runBlock failed', e);
-      window.alert(`Run failed: ${e}`);
-    });
+    api.runBlock(id)
+      .then(() => api.checkBlock(id))
+      .then((checked) => {
+        setBlocks((prev) => prev.map((b) => (b.id === id ? checked : b)));
+      })
+      .catch((e: any) => {
+        console.error('runBlock failed', e);
+        window.alert(`Run failed: ${e}`);
+      });
   };
 
   const handleStop = (id: string) => {
-    api.stopBlock(id).then(refresh).catch((e: any) => {
-      console.error('stopBlock failed', e);
-      window.alert(`Stop failed: ${e}`);
-    });
+    api.stopBlock(id)
+      .then(() => api.checkBlock(id))
+      .then((checked) => {
+        setBlocks((prev) => prev.map((b) => (b.id === id ? checked : b)));
+      })
+      .catch((e: any) => {
+        console.error('stopBlock failed', e);
+        window.alert(`Stop failed: ${e}`);
+      });
   };
 
   const handleCheck = async (id: string) => {
     try {
-      await api.checkBlock(id);
-      refresh();
+      // Store the checked block directly so check_output (service statuses) is
+      // preserved. Calling refresh() here would wipe check_output back to None.
+      const checked = await api.checkBlock(id);
+      setBlocks((prev) => prev.map((b) => (b.id === id ? checked : b)));
     } catch (e: any) {
       console.error('checkBlock failed', e);
       window.alert(`Check failed: ${e}`);
@@ -80,7 +92,22 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const handleSaveBlock = async (block: Block) => {
     await api.saveBlock(block);
-    refresh();
+    try {
+      // Run status check so check_output (and thus service statuses) are
+      // populated immediately after create/edit. Store the checked block
+      // directly instead of calling refresh(), which would wipe check_output.
+      const checked = await api.checkBlock(block.id);
+      setBlocks((prev) => {
+        const existing = prev.find((b) => b.id === block.id);
+        if (existing) {
+          return prev.map((b) => (b.id === block.id ? checked : b));
+        }
+        return [...prev, checked];
+      });
+    } catch (e: any) {
+      console.error('Post-save status check failed', e);
+      refresh();
+    }
   };
 
   const handleDeleteBlock = (id: string) => {

@@ -25,6 +25,9 @@ export const api = {
   async checkBlock(id: string): Promise<BlockStatus> {
     return await invoke<BlockStatus>('check_block', { id });
   },
+  async detectStartFunctions(scriptPath: string): Promise<string[]> {
+    return await invoke<string[]>('detect_start_functions', { scriptPath });
+  },
   async detectStopFunctions(scriptPath: string): Promise<string[]> {
     return await invoke<string[]>('detect_stop_functions', { scriptPath });
   },

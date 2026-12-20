@@ -160,6 +160,17 @@ pub fn check_block(state: State<'_, AppState>, id: String) -> Result<BlockStatus
 }
 
 #[tauri::command]
+pub fn detect_start_functions(script_path: String) -> Result<Vec<String>, String> {
+    let command_text = format!(
+        "$File = '{}'; $AST = [System.Management.Automation.Language.Parser]::ParseFile($File,[ref]$null,[ref]$null); $Funcs = $AST.FindAll({{ param($Node) $Node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $Node.Name -match '^Start-.+' }}, $true); $Names = @($Funcs | ForEach-Object {{ $_.Name -replace '^Start-', '' }}); $Names | ConvertTo-Json",
+        script_path.replace("'", "''")
+    );
+    let output = Runner::execute_ps_command(&command_text)?;
+    let names: Vec<String> = serde_json::from_str(&output).unwrap_or_default();
+    Ok(names)
+}
+
+#[tauri::command]
 pub fn detect_stop_functions(script_path: String) -> Result<Vec<String>, String> {
     let command_text = format!(
         "$File = '{}'; $AST = [System.Management.Automation.Language.Parser]::ParseFile($File,[ref]$null,[ref]$null); $Funcs = $AST.FindAll({{ param($Node) $Node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $Node.Name -match '^Stop-.+' }}, $true); $Names = @($Funcs | ForEach-Object {{ $_.Name }}); $Names | ConvertTo-Json",

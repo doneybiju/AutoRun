@@ -31,6 +31,7 @@ fn main() {
             commands::stop_block,
             commands::check_block,
             commands::detect_stop_functions,
+            commands::detect_start_functions,
             commands::stop_function,
         ])
         .run(tauri::generate_context!())

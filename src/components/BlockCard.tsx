@@ -35,17 +35,16 @@ const serviceColor = (status: string) => {
 const parseServiceStatus = (output?: string | null) => {
   const statuses: Record<string, string> = {};
   if (!output) return statuses;
-  const lines = output.split('\n');
+  const lines = output.split(/\r?\n/);
   for (const line of lines) {
-    const match = line.match(/^(Omniroute|Hermes|Kali VM):\s*(Running|Stopped|Active|Inactive|Starting)/i);
+    // Capture the full service name (may contain spaces, e.g. "Kali VM")
+    const match = line.match(/^(.+?):\s*(Running|Stopped|Active|Inactive|Starting)/i);
     if (match) {
-      statuses[match[1]] = match[2];
+      statuses[match[1].trim()] = match[2];
     }
   }
   return statuses;
 };
-
-const serviceNames = ['Omniroute', 'Hermes', 'Kali VM'];
 
 export default function BlockCard({ block, onRun, onStop, onInspect, onDelete }: Props) {
   const [checking, setChecking] = useState(false);
@@ -54,7 +53,18 @@ export default function BlockCard({ block, onRun, onStop, onInspect, onDelete }:
   const [stopDropdownOpen, setStopDropdownOpen] = useState(false);
   const [stopFunctions, setStopFunctions] = useState<string[]>([]);
   const [stopFunctionsLoaded, setStopFunctionsLoaded] = useState(false);
+  const [startFunctions, setStartFunctions] = useState<string[]>([]);
+  const [startFunctionsLoaded, setStartFunctionsLoaded] = useState(false);
   const [localBlock, setLocalBlock] = useState(block);
+
+  // Keep localBlock in sync with the parent block prop (e.g. after edit saves update the name/path
+  // or after status check). Always update check_output if present.
+  useEffect(() => {
+    setLocalBlock((prev) => ({
+      ...block,
+      check_output: block.check_output ?? prev.check_output,
+    }));
+  }, [block]);
 
   const loadStopFunctions = async () => {
     if (!block.script_path || stopFunctionsLoaded) return;
@@ -68,9 +78,22 @@ export default function BlockCard({ block, onRun, onStop, onInspect, onDelete }:
     }
   };
 
+  const loadStartFunctions = async () => {
+    if (!block.script_path || startFunctionsLoaded) return;
+    try {
+      const funcs = await api.detectStartFunctions(block.script_path);
+      setStartFunctions(funcs);
+    } catch (e) {
+      console.error('Failed to detect start functions', e);
+    } finally {
+      setStartFunctionsLoaded(true);
+    }
+  };
+
   useEffect(() => {
     loadStopFunctions();
-  }, [block.script_path, stopFunctionsLoaded]);
+    loadStartFunctions();
+  }, [block.script_path, stopFunctionsLoaded, startFunctionsLoaded]);
 
   const handleCheck = async () => {
     setChecking(true);
@@ -174,11 +197,14 @@ export default function BlockCard({ block, onRun, onStop, onInspect, onDelete }:
         </div>
       </div>
 
-
-
       <div className="space-y-2 mb-3">
-        {serviceNames.map((svc) => {
-          const svcStatus = serviceStatus[svc] || 'Stopped';
+        {startFunctions.map((svc) => {
+          // Match start function name against parsed status names by prefix
+          // (e.g. start func "Kali" matches parsed "Kali VM")
+          const parsedKey = Object.keys(serviceStatus).find(
+            (k) => k.toLowerCase().startsWith(svc.toLowerCase()) || svc.toLowerCase().startsWith(k.toLowerCase())
+          );
+          const svcStatus = parsedKey ? serviceStatus[parsedKey] : 'Stopped';
           return (
             <div key={svc} className="flex items-center justify-between text-xs px-2 py-1.5 rounded bg-slate-950/50 border border-slate-800">
               <span className="text-slate-400">{svc}</span>
