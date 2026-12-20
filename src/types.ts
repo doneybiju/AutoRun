@@ -1,6 +1,7 @@
 export interface Block {
   id: string;
   name: string;
+  script_path: string;
   runner_path: string;
   checker_path: string;
   stopper_path: string;

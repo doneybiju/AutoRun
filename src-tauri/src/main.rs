@@ -3,10 +3,12 @@ mod runner;
 mod state;
 
 use tauri::{Manager, State};
+use tauri_plugin_dialog::DialogExt;
 use crate::state::AppState;
 
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .manage(state::AppState::default())
         .setup(|app| {
             let state: State<'_, AppState> = app.state();
@@ -33,6 +35,7 @@ fn main() {
             commands::detect_stop_functions,
             commands::detect_start_functions,
             commands::stop_function,
+            commands::pick_ps1_file,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

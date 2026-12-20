@@ -1,4 +1,5 @@
 use tauri::State;
+use tauri_plugin_dialog::DialogExt;
 use std::sync::{Arc, Mutex};
 use crate::runner::Runner;
 use crate::state::{AppState, Block, BlockStatus, ServiceStatus};
@@ -191,4 +192,20 @@ pub fn stop_function(script_path: String, function_name: String) -> Result<(), S
     );
     Runner::execute_ps_command(&command_text)?;
     Ok(())
+}
+
+#[tauri::command]
+pub async fn pick_ps1_file(window: tauri::Window) -> Result<String, String> {
+    let (tx, rx) = tokio::sync::oneshot::channel::<Result<String, String>>();
+    let _ = window
+        .dialog()
+        .file()
+        .add_filter("PowerShell Script", &["ps1"])
+        .pick_file(move |result| {
+            let path = result
+                .map(|p| p.to_string())
+                .ok_or_else(|| "No file selected".to_string());
+            let _ = tx.send(path);
+        });
+    rx.await.map_err(|_| "Dialog channel closed".to_string())?
 }
