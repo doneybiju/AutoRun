@@ -1,0 +1,183 @@
+use tauri::State;
+use std::sync::{Arc, Mutex};
+use crate::runner::Runner;
+use crate::state::{AppState, Block, BlockStatus, ServiceStatus};
+
+#[tauri::command]
+pub fn list_blocks(state: State<'_, AppState>) -> Result<Vec<BlockStatus>, String> {
+    let blocks = {
+        let b = state.blocks.lock().unwrap();
+        b.values().cloned().collect::<Vec<Block>>()
+    };
+
+    let services = state.services.lock().unwrap();
+
+    let mut result = Vec::new();
+    for block in blocks {
+        let handle = services.get(&block.id);
+        let status = if let Some(h) = handle {
+            let st = h.status.lock().unwrap().clone();
+            if st == ServiceStatus::Running && Runner::is_running(h.pid) {
+                ServiceStatus::Running
+            } else {
+                ServiceStatus::Stopped
+            }
+        } else {
+            ServiceStatus::Stopped
+        };
+
+        result.push(BlockStatus {
+            id: block.id,
+            name: block.name,
+            script_path: block.script_path.clone(),
+            status,
+            check_output: None,
+        });
+    }
+
+    Ok(result)
+}
+
+#[tauri::command]
+pub fn get_block(state: State<'_, AppState>, id: String) -> Result<Option<Block>, String> {
+    let blocks = state.blocks.lock().unwrap();
+    Ok(blocks.get(&id).cloned())
+}
+
+#[tauri::command]
+pub fn create_block(state: State<'_, AppState>, block: Block) -> Result<(), String> {
+    let mut blocks = state.blocks.lock().unwrap();
+    if blocks.contains_key(&block.id) {
+        return Err(format!("Block {} already exists", block.id));
+    }
+    blocks.insert(block.id.clone(), block);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn save_block(state: State<'_, AppState>, block: Block) -> Result<(), String> {
+    let mut blocks = state.blocks.lock().unwrap();
+    blocks.insert(block.id.clone(), block);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn update_block(state: State<'_, AppState>, block: Block) -> Result<(), String> {
+    let mut blocks = state.blocks.lock().unwrap();
+    if !blocks.contains_key(&block.id) {
+        return Err(format!("Block {} not found", block.id));
+    }
+    blocks.insert(block.id.clone(), block);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn delete_block(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let mut blocks = state.blocks.lock().unwrap();
+    blocks.remove(&id);
+    let mut services = state.services.lock().unwrap();
+    if let Some(h) = services.remove(&id) {
+        Runner::stop(h);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn run_block(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let block = {
+        let blocks = state.blocks.lock().unwrap();
+        blocks.get(&id).cloned().ok_or_else(|| format!("Block {} not found", id))?
+    };
+
+    let status_arc = Arc::new(Mutex::new(ServiceStatus::Starting));
+    let handle = Runner::spawn_ps1_args(&block.script_path, &[], status_arc)?;
+
+    let mut services = state.services.lock().unwrap();
+    services.insert(id, handle);
+
+    Ok(())
+}
+
+#[tauri::command]
+pub fn stop_block(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let block = {
+        let blocks = state.blocks.lock().unwrap();
+        blocks.get(&id).cloned().ok_or_else(|| format!("Block {} not found", id))?
+    };
+
+    // Run script with stop parameters
+    let stop_args = vec![
+        "-Stp".to_string(),
+        "1".to_string(),
+        "-omni".to_string(),
+        "1".to_string(),
+        "-HRMS".to_string(),
+        "1".to_string(),
+        "-kali".to_string(),
+        "1".to_string(),
+        "-Action".to_string(),
+        "Stopper".to_string(),
+    ];
+    let _ = Runner::execute_sync_ps1(&block.script_path, &stop_args);
+
+    let mut services = state.services.lock().unwrap();
+    if let Some(h) = services.remove(&id) {
+        Runner::stop(h);
+    }
+
+    Ok(())
+}
+
+#[tauri::command]
+pub fn check_block(state: State<'_, AppState>, id: String) -> Result<BlockStatus, String> {
+    let block = {
+        let blocks = state.blocks.lock().unwrap();
+        blocks.get(&id).cloned().ok_or_else(|| format!("Block {} not found", id))?
+    };
+
+    let check_args = vec!["-Action".to_string(), "status".to_string()];
+    let output = match Runner::execute_sync_ps1(&block.script_path, &check_args) {
+        Ok(out) => out,
+        Err(e) => format!("Error: {e}"),
+    };
+
+    let lower = output.to_lowercase();
+    let status = if lower.contains("active") && !lower.contains("semi") && !lower.contains("in-active") && !lower.contains("inactive") {
+        ServiceStatus::Active
+    } else if lower.contains("semi") || lower.contains("partial") {
+        ServiceStatus::SemiActive
+    } else {
+        ServiceStatus::Inactive
+    };
+
+    Ok(BlockStatus {
+        id: block.id,
+        name: block.name,
+        script_path: block.script_path.clone(),
+        status,
+        check_output: Some(output),
+    })
+}
+
+#[tauri::command]
+pub fn detect_stop_functions(script_path: String) -> Result<Vec<String>, String> {
+    let command_text = format!(
+        "$File = '{}'; $AST = [System.Management.Automation.Language.Parser]::ParseFile($File,[ref]$null,[ref]$null); $Funcs = $AST.FindAll({{ param($Node) $Node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $Node.Name -match '^Stop-.+' }}, $true); $Names = @($Funcs | ForEach-Object {{ $_.Name }}); $Names | ConvertTo-Json",
+        script_path.replace("'", "''")
+    );
+    let output = Runner::execute_ps_command(&command_text)?;
+    let names: Vec<String> = serde_json::from_str(&output).unwrap_or_default();
+    Ok(names)
+}
+
+#[tauri::command]
+pub fn stop_function(script_path: String, function_name: String) -> Result<(), String> {
+    // Dot-source the PS1 file then call the specific Stop-* function
+    let command_text = format!(
+        ". '{}'; {}",
+        script_path.replace("'", "''"),
+        function_name.replace("'", "''")
+    );
+    Runner::execute_ps_command(&command_text)?;
+    Ok(())
+}

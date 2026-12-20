@@ -1,0 +1,34 @@
+{
+  "$schema": "https://tauri.app/schema/config.json",
+  "productName": "AutoRun",
+  "version": "0.1.0",
+  "identifier": "com.aut.run",
+  "app": {
+    "windows": [
+      {
+        "title": "AutoRun",
+        "width": 1200,
+        "height": 800,
+        "resizable": true,
+        "fullscreen": false
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self';",
+      "capabilities": []
+    }
+  },
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "beforeBuildCommand": "npm run build",
+    "devUrl": "http://localhost:5173",
+    "frontendDist": "../dist"
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": [
+      "icons/icon.ico"
+    ]
+  }
+}
