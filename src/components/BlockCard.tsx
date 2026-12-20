@@ -13,15 +13,39 @@ interface Props {
 const statusColor = (status: string) => {
   switch (status) {
     case 'Active':
-    case 'Running': return 'bg-green-600 text-white';
-    case 'Starting': return 'bg-yellow-500 text-white';
-    case 'SemiActive': return 'bg-orange-500 text-white';
-    case 'Failed': return 'bg-red-500 text-white';
+    case 'Running': return 'bg-green-600 text-white shadow-[0_0_8px_rgba(34,197,94,0.4)]';
+    case 'Starting': return 'bg-yellow-500 text-white shadow-[0_0_8px_rgba(234,179,8,0.4)]';
+    case 'SemiActive': return 'bg-orange-500 text-white shadow-[0_0_8px_rgba(249,115,22,0.4)]';
+    case 'Failed': return 'bg-red-500 text-white shadow-[0_0_8px_rgba(239,68,68,0.4)]';
     case 'Inactive':
-    case 'Stopped': return 'bg-gray-600 text-white';
-    default: return 'bg-gray-600 text-white';
+    case 'Stopped': return 'bg-slate-600 text-white';
+    default: return 'bg-slate-600 text-white';
   }
 };
+
+const serviceColor = (status: string) => {
+  const s = status.toLowerCase();
+  if (s === 'running' || s === 'active') return 'text-green-400';
+  if (s === 'starting') return 'text-yellow-400';
+  if (s === 'semi' || s === 'partial') return 'text-orange-400';
+  if (s === 'failed') return 'text-red-400';
+  return 'text-slate-500';
+};
+
+const parseServiceStatus = (output?: string | null) => {
+  const statuses: Record<string, string> = {};
+  if (!output) return statuses;
+  const lines = output.split('\n');
+  for (const line of lines) {
+    const match = line.match(/^(Omniroute|Hermes|Kali VM):\s*(Running|Stopped|Active|Inactive|Starting)/i);
+    if (match) {
+      statuses[match[1]] = match[2];
+    }
+  }
+  return statuses;
+};
+
+const serviceNames = ['Omniroute', 'Hermes', 'Kali VM'];
 
 export default function BlockCard({ block, onRun, onStop, onInspect, onDelete }: Props) {
   const [checking, setChecking] = useState(false);
@@ -53,7 +77,6 @@ export default function BlockCard({ block, onRun, onStop, onInspect, onDelete }:
     try {
       const result = await api.checkBlock(block.id);
       setLocalBlock(result);
-      // Refresh stop functions after check
       setStopFunctionsLoaded(false);
       setStopFunctions([]);
       await loadStopFunctions();
@@ -106,7 +129,8 @@ export default function BlockCard({ block, onRun, onStop, onInspect, onDelete }:
     setStopDropdownOpen(!stopDropdownOpen);
   };
 
-  // Close dropdown when clicking anywhere outside
+  const serviceStatus = parseServiceStatus(localBlock.check_output);
+
   const dropdownRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
@@ -119,45 +143,67 @@ export default function BlockCard({ block, onRun, onStop, onInspect, onDelete }:
   }, []);
 
   return (
-    <div className="bg-gray-800 border border-gray-700 rounded-xl p-5 hover:border-gray-500 transition-colors">
+    <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 hover:border-slate-600 transition-colors group">
       <div className="flex items-center justify-between mb-3">
-        <h3 className="font-semibold text-gray-100">{localBlock.name}</h3>
-        <button
-          className="text-red-400 hover:text-red-300"
-          onClick={(e) => {
-            e.stopPropagation();
-            onDelete(localBlock.id);
-          }}
-        >
-          ✕
-        </button>
-      </div>
-      <div className="flex items-center gap-2 mb-3">
-        <span className={`w-2 h-2 rounded-full ${statusColor(localBlock.status)}`} />
-        <span className="text-xs font-medium text-gray-400 capitalize">{localBlock.status}</span>
-      </div>
-      {localBlock.check_output && (
-        <div className="text-[10px] text-gray-500 mb-4 bg-black/30 p-2 rounded max-h-24 overflow-y-auto whitespace-pre-wrap font-mono">
-          {localBlock.check_output}
+        <div className="flex items-center gap-2">
+          <h3 className="font-semibold text-slate-100">{localBlock.name}</h3>
+          <button
+            className="p-1 text-slate-400 hover:text-blue-400 hover:bg-slate-800 rounded transition-colors"
+            title="Inspect block"
+            onClick={(e) => {
+              e.stopPropagation();
+              onInspect(localBlock);
+            }}
+          >
+            ✎
+          </button>
+          <button
+            className="p-1 text-red-500 hover:text-red-400 hover:bg-red-900/30 rounded transition-colors"
+            title="Delete block"
+            onClick={(e) => {
+              e.stopPropagation();
+              onDelete(localBlock.id);
+            }}
+          >
+            ✕
+          </button>
         </div>
-      )}
+        <div className="flex items-center gap-2">
+          <span className={`w-2 h-2 rounded-full ${statusColor(localBlock.status)}`} />
+          <span className="text-[10px] font-semibold tracking-wide uppercase text-slate-400">{localBlock.status}</span>
+        </div>
+      </div>
+
+
+
+      <div className="space-y-2 mb-3">
+        {serviceNames.map((svc) => {
+          const svcStatus = serviceStatus[svc] || 'Stopped';
+          return (
+            <div key={svc} className="flex items-center justify-between text-xs px-2 py-1.5 rounded bg-slate-950/50 border border-slate-800">
+              <span className="text-slate-400">{svc}</span>
+              <span className={`font-mono ${serviceColor(svcStatus)}`}>{svcStatus}</span>
+            </div>
+          );
+        })}
+      </div>
+
       <div className="flex flex-wrap gap-2">
         <button
-          className="flex-1 min-w-[70px] px-3 py-1.5 bg-blue-600 text-white text-xs rounded hover:bg-blue-500 disabled:opacity-50"
+          className="flex-1 min-w-[72px] px-3 py-1.5 bg-blue-600 text-white text-xs rounded hover:bg-blue-500 disabled:opacity-50 disabled:hover:bg-blue-600 shadow-[0_0_10px_rgba(59,130,246,0.3)] transition-colors"
           onClick={handleRunLocal}
           disabled={running || localBlock.status === 'Running' || localBlock.status === 'Active'}
         >
-          {running ? 'Starting...' : 'Run'}
+          {running ? 'Starting…' : 'Run'}
         </button>
 
-        {/* Split Button: Stop + dropdown */}
-        <div className="relative flex-1 min-w-[70px] group flex items-center">
+        <div className="relative flex-1 min-w-[72px] group flex items-center">
           <button
             onClick={handleStopAll}
             disabled={stopping || localBlock.status === 'Stopped' || localBlock.status === 'Inactive'}
-            className={`flex-1 min-w-[70px] px-3 py-1.5 border border-gray-600 text-gray-300 text-xs rounded hover:bg-gray-700 disabled:opacity-50 flex items-center justify-center gap-1 relative pr-3`}
+            className={`flex-1 min-w-[72px] px-3 py-1.5 border border-slate-600 text-slate-300 text-xs rounded hover:bg-slate-800 disabled:opacity-50 disabled:hover:bg-transparent flex items-center justify-center gap-1 relative pr-3 transition-colors`}
           >
-            {stopping ? 'Stopping...' : 'Stop'}
+            {stopping ? 'Stopping…' : 'Stop'}
           </button>
           <button
             onClick={(e) => {
@@ -165,17 +211,17 @@ export default function BlockCard({ block, onRun, onStop, onInspect, onDelete }:
               toggleStopDropdown();
             }}
             disabled={stopping || localBlock.status === 'Stopped' || localBlock.status === 'Inactive'}
-            className={`w-8 h-9 border border-gray-600 text-gray-300 text-xs bg-gray-700 rounded-l-none hover:bg-gray-600 disabled:opacity-50 disabled:hover:bg-gray-700 flex items-center justify-center rounded-r`}
+            className={`w-8 h-9 border border-slate-600 text-slate-300 text-xs bg-slate-800 rounded-l-none hover:bg-slate-700 disabled:opacity-50 disabled:hover:bg-transparent flex items-center justify-center rounded-r transition-colors`}
             aria-label="Stop options"
           >
             ▼
           </button>
           {stopDropdownOpen && (
-            <div ref={dropdownRef} className="absolute right-0 mt-1 w-48 bg-gray-800 border border-gray-600 rounded-lg shadow-lg z-50">
+            <div ref={dropdownRef} className="absolute right-0 mt-1 w-48 bg-slate-900 border border-slate-700 rounded-lg shadow-xl z-50">
               <button
                 onClick={handleStopAll}
                 disabled={stopping || localBlock.status === 'Stopped' || localBlock.status === 'Inactive'}
-                className="w-full text-left px-3 py-2 text-xs text-gray-300 hover:bg-gray-700 disabled:opacity-50"
+                className="w-full text-left px-3 py-2 text-xs text-slate-300 hover:bg-slate-800 disabled:opacity-50 border-b border-slate-800"
               >
                 Stop All
               </button>
@@ -184,7 +230,7 @@ export default function BlockCard({ block, onRun, onStop, onInspect, onDelete }:
                   key={fn}
                   onClick={() => handleStopFunction(fn)}
                   disabled={stopping || localBlock.status === 'Stopped' || localBlock.status === 'Inactive'}
-                  className="w-full text-left px-3 py-2 text-xs text-gray-300 hover:bg-gray-700 disabled:opacity-50 border-t border-gray-700"
+                  className="w-full text-left px-3 py-2 text-xs text-slate-300 hover:bg-slate-800 disabled:opacity-50 border-t border-slate-800"
                 >
                   {fn}
                 </button>
@@ -194,17 +240,11 @@ export default function BlockCard({ block, onRun, onStop, onInspect, onDelete }:
         </div>
 
         <button
-          className="flex-1 min-w-[70px] px-3 py-1.5 border border-gray-600 text-gray-300 text-xs rounded hover:bg-gray-700 disabled:opacity-50"
+          className="flex-1 min-w-[72px] px-3 py-1.5 border border-slate-600 text-slate-300 text-xs rounded hover:bg-slate-800 disabled:opacity-50 transition-colors"
           onClick={handleCheck}
           disabled={checking}
         >
-          {checking ? 'Checking...' : 'Check'}
-        </button>
-        <button
-          className="w-full px-3 py-1.5 border border-gray-600 text-gray-400 text-xs rounded hover:bg-gray-700 mt-1"
-          onClick={() => onInspect(localBlock)}
-        >
-          Inspect
+          {checking ? 'Checking…' : 'Check'}
         </button>
       </div>
     </div>

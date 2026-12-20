@@ -46,11 +46,37 @@ function DashboardBody() {
 
   return (
     <ErrorBoundary>
-      <header className="mb-6 flex items-center justify-between">
-        <h1 className="text-xl font-semibold text-blue-400">AutoRun</h1>
+      <header className="mb-6 flex items-center justify-between px-4">
+        <div className="flex items-center gap-4">
+          <div className="w-2 h-2 rounded-full bg-blue-500 shadow-[0_0_10px_rgba(59,130,246,0.6)]" />
+          <h1 className="text-lg font-semibold text-blue-400 tracking-tight">AutoRun</h1>
+        </div>
+        <div className="flex items-center gap-3">
+          <div className="hidden md:flex items-center gap-2 bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5">
+            <input
+              type="text"
+              placeholder="Search blocks…"
+              className="bg-transparent text-xs text-slate-300 focus:outline-none w-24"
+            />
+            <div className="w-px h-3 bg-slate-700 mx-1" />
+            <div className="flex items-center gap-1 px-2 py-0.5 bg-slate-800 rounded text-xs text-blue-400 border border-slate-600">
+              <span className="w-1 h-1 rounded-full bg-green-500" /> Systems OK
+            </div>
+          </div>
+          <div className="relative">
+            <button className="p-1.5 text-slate-400 hover:text-white hover:bg-slate-800 rounded">
+              🔔
+            </button>
+          </div>
+          <div className="relative">
+            <button className="p-1.5 text-slate-400 hover:text-white hover:bg-slate-800 rounded">
+              👤
+            </button>
+          </div>
+        </div>
         <button
-          className="px-4 py-2 bg-blue-600 hover:bg-blue-500 rounded text-white font-medium transition-colors"
           onClick={handleNewBlock}
+          className="px-4 py-2 bg-blue-600 hover:bg-blue-500 rounded-lg text-white font-medium shadow-[0_0_12px_rgba(59,130,246,0.4)] transition-colors"
         >
           + New Block
         </button>
@@ -88,7 +114,7 @@ function DashboardBody() {
 export default function App() {
   return (
     <AppProvider>
-      <div className="min-h-screen bg-gray-900 p-6 text-gray-100">
+      <div className="min-h-screen bg-slate-950 p-6 text-slate-100">
         <DashboardBody />
       </div>
     </AppProvider>

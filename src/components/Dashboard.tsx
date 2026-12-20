@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React from 'react';
 import type { BlockStatus } from '../types';
 import BlockCard from './BlockCard';
 
@@ -17,7 +17,7 @@ export default function Dashboard({ blocks, onRun, onStop, onCheck, onInspect, o
   return (
     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
       {blocks.length === 0 ? (
-        <div className="col-span-3 bg-gray-800 border border-gray-700 rounded-xl p-10 text-center text-gray-400">
+        <div className="col-span-3 bg-slate-900 border border-slate-800 rounded-xl p-10 text-center text-slate-400">
           No blocks yet. Add one to get started.
         </div>
       ) : (
