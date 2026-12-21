@@ -114,7 +114,7 @@ export default function CreateBlockModal({ block, onClose, onSave }: Props) {
             className="w-full border border-slate-700 rounded-lg px-3 py-2 bg-slate-950 text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-colors"
             value={form.name}
             onChange={(e) => updateField('name', e.target.value)}
-            placeholder="e.g. Hermes Stack"
+            placeholder="e.g. My Automation Block"
             required
           />
         </div>

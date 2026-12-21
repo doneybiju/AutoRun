@@ -67,7 +67,10 @@ export default function BlockCard({ block, onRun, onStop, onInspect, onDelete }:
   const [stopFunctionsLoaded, setStopFunctionsLoaded] = useState(false);
   const [startFunctions, setStartFunctions] = useState<string[]>([]);
   const [startFunctionsLoaded, setStartFunctionsLoaded] = useState(false);
+  const [noStartFunctions, setNoStartFunctions] = useState(false);
+  const [noStopFunctions, setNoStopFunctions] = useState(false);
   const [localBlock, setLocalBlock] = useState(block);
+  const [error, setError] = useState<string | null>(null);
 
   // Keep localBlock in sync with the parent block prop (e.g. after edit saves update the name/path
   // or after status check). Always update check_output if present.
@@ -83,8 +86,10 @@ export default function BlockCard({ block, onRun, onStop, onInspect, onDelete }:
     try {
       const funcs = await api.detectStopFunctions(block.script_path);
       setStopFunctions(funcs);
+      setNoStopFunctions(funcs.length === 0);
     } catch (e) {
       console.error('Failed to detect stop functions', e);
+      setNoStopFunctions(true);
     } finally {
       setStopFunctionsLoaded(true);
     }
@@ -95,8 +100,10 @@ export default function BlockCard({ block, onRun, onStop, onInspect, onDelete }:
     try {
       const funcs = await api.detectStartFunctions(block.script_path);
       setStartFunctions(funcs);
+      setNoStartFunctions(funcs.length === 0);
     } catch (e) {
       console.error('Failed to detect start functions', e);
+      setNoStartFunctions(true);
     } finally {
       setStartFunctionsLoaded(true);
     }
@@ -124,25 +131,29 @@ export default function BlockCard({ block, onRun, onStop, onInspect, onDelete }:
   };
 
   const handleRunLocal = async () => {
+    setError(null);
     setRunning(true);
     try {
       await api.runBlock(block.id);
       setTimeout(handleCheck, 2000);
     } catch (e) {
-      console.error('Run failed', e);
+      const msg = e instanceof Error ? e.message : String(e);
+      setError(`Run failed: ${msg}`);
     } finally {
       setRunning(false);
     }
   };
 
   const handleStopAll = async () => {
+    setError(null);
     setStopping(true);
     setStopDropdownOpen(false);
     try {
       await api.stopBlock(block.id);
       setTimeout(handleCheck, 2000);
     } catch (e) {
-      console.error('Stop all failed', e);
+      const msg = e instanceof Error ? e.message : String(e);
+      setError(`Stop all failed: ${msg}`);
     } finally {
       setStopping(false);
     }
@@ -155,7 +166,8 @@ export default function BlockCard({ block, onRun, onStop, onInspect, onDelete }:
       await api.stopFunction(block.script_path, name);
       setTimeout(handleCheck, 2000);
     } catch (e) {
-      console.error(`Stop ${name} failed`, e);
+      const msg = e instanceof Error ? e.message : String(e);
+      setError(`Stop ${name} failed: ${msg}`);
     } finally {
       setStopping(false);
     }
@@ -180,7 +192,19 @@ export default function BlockCard({ block, onRun, onStop, onInspect, onDelete }:
 
   return (
     <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 hover:border-slate-600 transition-colors group">
-      <div className="flex items-center justify-between mb-3">
+      {error && (
+        <div className="mb-3 p-3 rounded bg-red-900/50 border border-red-500/30 text-red-400 text-sm">
+          {error}
+          <button
+            onClick={() => setError(null)}
+            className="ml-2 text-xs hover:text-white"
+            aria-label="Dismiss error"
+          >
+            ✕
+          </button>
+        </div>
+      )}
+    <div className="flex items-center justify-between mb-3">
         <div className="flex items-center gap-2">
           <h3 className="font-semibold text-slate-100">{localBlock.name}</h3>
           <button
@@ -211,28 +235,35 @@ export default function BlockCard({ block, onRun, onStop, onInspect, onDelete }:
       </div>
 
       <div className="space-y-2 mb-3">
-        {startFunctions.map((svc) => {
-          // Match start function name against parsed status names with normalization
-          const normalizeName = (name: string) => 
-            name.toLowerCase().replace(/service|stack|docker|app/g, '').trim();
+        {startFunctions.length === 0 ? (
+          <div className="text-xs text-slate-500 p-2 rounded bg-slate-950/50 border border-slate-800/50">
+            No Start functions found in script
+          </div>
+        ) : (
+          <>
+            {startFunctions.map((svc) => {
+              // Match start function name against parsed status names with normalization
+              const normalizeName = (name: string) =>
+                name.toLowerCase().replace(/service|stack|docker|app/g, '').trim();
 
-          const parsedKey = Object.keys(serviceStatus).find((k) => {
-            const lk = k.toLowerCase();
-            const ls = svc.toLowerCase();
-            const nlk = normalizeName(k);
-            const nls = normalizeName(svc);
-            return lk === ls || lk.includes(ls) || ls.includes(lk) || (nlk && nls && (nlk.includes(nls) || nls.includes(nlk)));
-          });
-          const svcStatus = parsedKey ? serviceStatus[parsedKey] : 'Stopped';
-          return (
-            <div key={svc} className="flex items-center justify-between text-xs px-2 py-1.5 rounded bg-slate-950/50 border border-slate-800">
-              <span className="text-slate-400">{svc}</span>
-              <span className={`font-mono ${serviceColor(svcStatus)}`}>{svcStatus}</span>
-            </div>
-          );
-        })}
+              const parsedKey = Object.keys(serviceStatus).find((k) => {
+                const lk = k.toLowerCase();
+                const ls = svc.toLowerCase();
+                const nlk = normalizeName(k);
+                const nls = normalizeName(svc);
+                return lk === ls || lk.includes(ls) || ls.includes(lk) || (nlk && nls && (nlk.includes(nls) || nls.includes(nlk)));
+              });
+              const svcStatus = parsedKey ? serviceStatus[parsedKey] : 'Stopped';
+              return (
+                <div key={svc} className="flex items-center justify-between text-xs px-2 py-1.5 rounded bg-slate-950/50 border border-slate-800">
+                  <span className="text-slate-400">{svc}</span>
+                  <span className={`font-mono ${serviceColor(svcStatus)}`}>{svcStatus}</span>
+                </div>
+              );
+            })}
+          </>
+        )}
       </div>
-
       <div className="flex flex-wrap gap-2">
         <button
           className="flex-1 min-w-[72px] px-3 py-1.5 bg-blue-600 text-white text-xs rounded hover:bg-blue-500 disabled:opacity-50 disabled:hover:bg-blue-600 shadow-[0_0_10px_rgba(59,130,246,0.3)] transition-colors"

@@ -91,6 +91,19 @@ pub fn run_block(state: State<'_, AppState>, id: String) -> Result<(), String> {
         blocks.get(&id).cloned().ok_or_else(|| format!("Block {} not found", id))?
     };
 
+    // Check if script has any Start-* functions before attempting to run
+    let detect_command = format!(
+        "$File = '{}'; $AST = [System.Management.Automation.Language.Parser]::ParseFile($File,[ref]$null,[ref]$null); $Funcs = $AST.FindAll({{ param($Node) $Node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $Node.Name -match '^Start-.+' }}, $true); if ($Funcs.Count -gt 0) {{ 'HAS_START' }} else {{ 'NO_START' }}",
+        block.script_path.replace("'", "''")
+    );
+    let detection = match Runner::execute_ps_command(&detect_command) {
+        Ok(out) => out.trim().to_string(),
+        Err(e) => return Err(format!("Failed to detect start functions in script {}: {}", block.script_path, e)),
+    };
+    if detection == "NO_START" {
+        return Err(format!("No Start function found in script: {}", block.script_path));
+    }
+
     let status_arc = Arc::new(Mutex::new(ServiceStatus::Starting));
     // Explicitly pass -Action Run for public-facing consistency
     let run_args = vec!["-Action".to_string(), "Run".to_string()];
