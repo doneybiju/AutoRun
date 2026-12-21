@@ -1,5 +1,6 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import type { Block } from '../types';
+import { api } from '../api';
 
 interface Props {
   block?: Block;
@@ -16,6 +17,11 @@ export default function CreateBlockModal({ block, onClose, onSave }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
+  const [scriptValidation, setScriptValidation] = useState<{
+    hasStart: boolean;
+    hasStop: boolean;
+    warning: string | null;
+  } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -37,6 +43,7 @@ export default function CreateBlockModal({ block, onClose, onSave }: Props) {
         const pickedPath = await win.autorun.pickPs1File();
         if (pickedPath) {
           updateField('script_path', pickedPath);
+          validateScript(pickedPath);
           return;
         }
       }
@@ -53,6 +60,7 @@ export default function CreateBlockModal({ block, onClose, onSave }: Props) {
     if (file) {
       const filePath = (file as any).path || file.name;
       updateField('script_path', filePath);
+      validateScript(filePath);
     }
     // Reset input so selecting the same file again works
     e.target.value = '';
@@ -70,8 +78,61 @@ export default function CreateBlockModal({ block, onClose, onSave }: Props) {
       }
       const filePath = (file as any).path || file.name;
       updateField('script_path', filePath);
+      validateScript(filePath);
     }
   };
+
+  const validateScript = async (filePath: string) => {
+    console.log('[Validation] Starting validation for:', filePath);
+    try {
+      const [startFuncs, stopFuncs] = await Promise.all([
+        api.detectStartFunctions(filePath).catch((e) => {
+          console.log('[Validation] detectStartFunctions error:', e);
+          return [] as string[];
+        }),
+        api.detectStopFunctions(filePath).catch((e) => {
+          console.log('[Validation] detectStopFunctions error:', e);
+          return [] as string[];
+        }),
+      ]);
+      console.log('[Validation] Start functions:', startFuncs);
+      console.log('[Validation] Stop functions:', stopFuncs);
+      const hasStart = startFuncs.length > 0;
+      const hasStop = stopFuncs.length > 0;
+      let warning: string | null = null;
+      if (!hasStart && !hasStop) {
+        warning =
+          'No Start-* or Stop-* functions detected in this script — Run/Stop buttons may do nothing.';
+      } else if (!hasStart) {
+        warning = 'No Start-* functions detected — the Run button will not work.';
+      } else if (!hasStop) {
+        warning = 'No Stop-* functions detected — the Stop button will not work.';
+      }
+      console.log('[Validation] Setting scriptValidation:', { hasStart, hasStop, warning });
+      setScriptValidation({ hasStart, hasStop, warning });
+    } catch (e) {
+      console.log('[Validation] Unexpected error:', e);
+      setScriptValidation({ hasStart: false, hasStop: false, warning: null });
+    }
+  };
+
+  const validateOnPathChange = useCallback(async () => {
+    if (form.script_path) {
+      validateScript(form.script_path);
+    } else {
+      setScriptValidation(null);
+    }
+  }, [form.script_path]);
+
+  useEffect(() => {
+    let timeout: NodeJS.Timeout;
+    if (form.script_path) {
+      timeout = setTimeout(() => validateOnPathChange(), 300);
+    } else {
+      setScriptValidation(null);
+    }
+    return () => clearTimeout(timeout);
+  }, [form.script_path, validateOnPathChange]);
 
   const handleDragOver = (e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
@@ -107,6 +168,11 @@ export default function CreateBlockModal({ block, onClose, onSave }: Props) {
       >
         <h2 className="text-lg font-semibold text-slate-100 mb-6">{block ? 'Edit Block' : 'Create New Automation Block'}</h2>
         {error && <div className="mb-4 p-3 bg-red-900/30 text-red-300 text-sm rounded border border-red-900/50">{error}</div>}
+        {scriptValidation?.warning && (
+          <div className="mb-4 p-3 bg-orange-900/30 text-orange-300 text-sm rounded border border-orange-900/50">
+            {scriptValidation.warning}
+          </div>
+        )}
         
         <div className="mb-4">
           <label className="block text-xs font-semibold mb-1.5 text-slate-400 uppercase tracking-wider">Block Name</label>
@@ -193,7 +259,7 @@ export default function CreateBlockModal({ block, onClose, onSave }: Props) {
           <button type="button" className="px-4 py-2 text-slate-300 hover:text-white hover:bg-slate-800 rounded-lg transition-colors" onClick={onClose}>
             Cancel
           </button>
-          <button type="submit" className="px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-lg shadow-[0_0_12px_rgba(59,130,246,0.4)] transition-colors disabled:opacity-50 disabled:hover:bg-blue-600" disabled={saving}>
+          <button type="submit" className="px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-lg shadow-[0_0_12px_rgba(59,130,246,0.4)] transition-colors disabled:opacity-50 disabled:hover:bg-blue-600" disabled={saving || (form.script_path && !scriptValidation)}>
             {saving ? 'Saving…' : 'Save'}
           </button>
         </div>
