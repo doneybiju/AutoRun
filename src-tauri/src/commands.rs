@@ -106,20 +106,12 @@ pub fn stop_block(state: State<'_, AppState>, id: String) -> Result<(), String> 
         blocks.get(&id).cloned().ok_or_else(|| format!("Block {} not found", id))?
     };
 
-    // Run script with stop parameters
-    let stop_args = vec![
-        "-Stp".to_string(),
-        "1".to_string(),
-        "-omni".to_string(),
-        "1".to_string(),
-        "-HRMS".to_string(),
-        "1".to_string(),
-        "-kali".to_string(),
-        "1".to_string(),
-        "-Action".to_string(),
-        "Stopper".to_string(),
-    ];
-    let _ = Runner::execute_sync_ps1(&block.script_path, &stop_args);
+    // Dynamically detect and invoke all Stop-* functions in the script, plus Invoke-Stopper if present
+    let command_text = format!(
+        r#"$File = '{}'; if (Test-Path $File) {{ . $File; $AST = [System.Management.Automation.Language.Parser]::ParseFile($File,[ref]$null,[ref]$null); $Funcs = $AST.FindAll({{ param($Node) $Node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $Node.Name -match '^Stop-.+' }}, $true); foreach ($f in $Funcs) {{ & $f.Name }}; if (Get-Command Invoke-Stopper -ErrorAction SilentlyContinue) {{ Invoke-Stopper }} }}"#,
+        block.script_path.replace("'", "''")
+    );
+    let _ = Runner::execute_ps_command(&command_text);
 
     let mut services = state.services.lock().unwrap();
     if let Some(h) = services.remove(&id) {
