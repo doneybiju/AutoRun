@@ -1,6 +1,7 @@
 use tauri::State;
 use tauri_plugin_dialog::DialogExt;
 use std::sync::{Arc, Mutex};
+use serde::Deserialize;
 use crate::runner::Runner;
 use crate::state::{AppState, Block, BlockStatus, ServiceStatus};
 
@@ -91,7 +92,9 @@ pub fn run_block(state: State<'_, AppState>, id: String) -> Result<(), String> {
     };
 
     let status_arc = Arc::new(Mutex::new(ServiceStatus::Starting));
-    let handle = Runner::spawn_ps1_args(&block.script_path, &[], status_arc)?;
+    // Explicitly pass -Action Run for public-facing consistency
+    let run_args = vec!["-Action".to_string(), "Run".to_string()];
+    let handle = Runner::spawn_ps1_args(&block.script_path, &run_args, status_arc)?;
 
     let mut services = state.services.lock().unwrap();
     services.insert(id, handle);
@@ -134,13 +137,40 @@ pub fn check_block(state: State<'_, AppState>, id: String) -> Result<BlockStatus
         Err(e) => format!("Error: {e}"),
     };
 
+    // Robust status parsing for public release
     let lower = output.to_lowercase();
-    let status = if lower.contains("active") && !lower.contains("semi") && !lower.contains("in-active") && !lower.contains("inactive") {
-        ServiceStatus::Active
-    } else if lower.contains("semi") || lower.contains("partial") {
-        ServiceStatus::SemiActive
+    
+    // 1. Check for explicit JSON status if the user wants to be structured
+    // Expected: { "status": "Active" }
+    #[derive(Deserialize)]
+    struct StatusJson { status: String }
+    let status = if let Ok(json) = serde_json::from_str::<StatusJson>(&output) {
+        match json.status.to_lowercase().as_str() {
+            "active" | "running" | "online" | "up" => ServiceStatus::Active,
+            "semi" | "semiactive" | "partial" | "degraded" | "starting" => ServiceStatus::SemiActive,
+            "failed" | "error" => ServiceStatus::Failed,
+            _ => ServiceStatus::Inactive,
+        }
     } else {
-        ServiceStatus::Inactive
+        // 2. Fallback to broad keyword scanning
+        let mut lines = lower.lines().map(|s| s.trim());
+        
+        // Scan for "Active", "Running", etc. as standalone words or status lines
+        if lines.clone().any(|l| 
+            l == "active" || l == "running" || l == "online" || l == "up" ||
+            l.starts_with("status: active") || l.starts_with("status: running")
+        ) {
+            ServiceStatus::Active
+        } else if lines.clone().any(|l| 
+            l.contains("semi") || l.contains("partial") || l.contains("degraded") || l.contains("starting") ||
+            l.starts_with("status: semi") || l.starts_with("status: partial")
+        ) {
+            ServiceStatus::SemiActive
+        } else if lines.any(|l| l == "failed" || l.contains("error:") || l.starts_with("status: failed")) {
+            ServiceStatus::Failed
+        } else {
+            ServiceStatus::Inactive
+        }
     };
 
     Ok(BlockStatus {

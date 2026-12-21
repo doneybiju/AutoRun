@@ -11,36 +11,48 @@ interface Props {
 }
 
 const statusColor = (status: string) => {
-  switch (status) {
-    case 'Active':
-    case 'Running': return 'bg-green-600 text-white shadow-[0_0_8px_rgba(34,197,94,0.4)]';
-    case 'Starting': return 'bg-yellow-500 text-white shadow-[0_0_8px_rgba(234,179,8,0.4)]';
-    case 'SemiActive': return 'bg-orange-500 text-white shadow-[0_0_8px_rgba(249,115,22,0.4)]';
-    case 'Failed': return 'bg-red-500 text-white shadow-[0_0_8px_rgba(239,68,68,0.4)]';
-    case 'Inactive':
-    case 'Stopped': return 'bg-slate-600 text-white';
-    default: return 'bg-slate-600 text-white';
-  }
+  const s = status.toLowerCase();
+  if (['active', 'running', 'online', 'up', 'ready'].includes(s)) return 'bg-green-600 text-white shadow-[0_0_8px_rgba(34,197,94,0.4)]';
+  if (['starting', 'pending'].includes(s)) return 'bg-yellow-500 text-white shadow-[0_0_8px_rgba(234,179,8,0.4)]';
+  if (['semiactive', 'semi', 'partial', 'degraded'].includes(s)) return 'bg-orange-500 text-white shadow-[0_0_8px_rgba(249,115,22,0.4)]';
+  if (['failed', 'error'].includes(s)) return 'bg-red-500 text-white shadow-[0_0_8px_rgba(239,68,68,0.4)]';
+  return 'bg-slate-600 text-white';
 };
 
 const serviceColor = (status: string) => {
   const s = status.toLowerCase();
-  if (s === 'running' || s === 'active') return 'text-green-400';
-  if (s === 'starting') return 'text-yellow-400';
-  if (s === 'semi' || s === 'partial') return 'text-orange-400';
-  if (s === 'failed') return 'text-red-400';
+  if (['running', 'active', 'online', 'up', 'ready'].includes(s)) return 'text-green-400';
+  if (['starting', 'pending'].includes(s)) return 'text-yellow-400';
+  if (['semi', 'partial', 'degraded'].includes(s)) return 'text-orange-400';
+  if (['failed', 'error'].includes(s)) return 'text-red-400';
   return 'text-slate-500';
 };
 
 const parseServiceStatus = (output?: string | null) => {
   const statuses: Record<string, string> = {};
   if (!output) return statuses;
+
+  // 1. Try to parse as JSON first (Most robust for public release)
+  try {
+    const data = JSON.parse(output);
+    if (data.services && typeof data.services === 'object') {
+      return data.services;
+    }
+    // Handle { "Service Name": "Status" } direct map
+    if (!data.status && Object.keys(data).length > 0) {
+      return data;
+    }
+  } catch (e) {
+    // Not JSON, fallback to line parsing
+  }
+
+  // 2. Line-based parsing with broader keywords
   const lines = output.split(/\r?\n/);
   for (const line of lines) {
-    // Capture the full service name (may contain spaces, e.g. "Kali VM")
-    const match = line.match(/^(.+?):\s*(Running|Stopped|Active|Inactive|Starting)/i);
+    // Capture "Service Name: Status" or "Service Name -> Status" or "Service Name [Status]"
+    const match = line.match(/^(.+?)(?::\s*|\s*[-=>]+\s*|\s+\[\s*)(Running|Stopped|Active|Inactive|Starting|Online|Offline|Up|Down|Failed|Ready|Starting)/i);
     if (match) {
-      statuses[match[1].trim()] = match[2];
+      statuses[match[1].trim()] = match[2].trim();
     }
   }
   return statuses;
@@ -93,7 +105,8 @@ export default function BlockCard({ block, onRun, onStop, onInspect, onDelete }:
   useEffect(() => {
     loadStopFunctions();
     loadStartFunctions();
-  }, [block.script_path, stopFunctionsLoaded, startFunctionsLoaded]);
+    handleCheck();
+  }, [block.script_path]);
 
   const handleCheck = async () => {
     setChecking(true);
@@ -199,11 +212,17 @@ export default function BlockCard({ block, onRun, onStop, onInspect, onDelete }:
 
       <div className="space-y-2 mb-3">
         {startFunctions.map((svc) => {
-          // Match start function name against parsed status names by prefix
-          // (e.g. start func "Kali" matches parsed "Kali VM")
-          const parsedKey = Object.keys(serviceStatus).find(
-            (k) => k.toLowerCase().startsWith(svc.toLowerCase()) || svc.toLowerCase().startsWith(k.toLowerCase())
-          );
+          // Match start function name against parsed status names with normalization
+          const normalizeName = (name: string) => 
+            name.toLowerCase().replace(/service|stack|docker|app/g, '').trim();
+
+          const parsedKey = Object.keys(serviceStatus).find((k) => {
+            const lk = k.toLowerCase();
+            const ls = svc.toLowerCase();
+            const nlk = normalizeName(k);
+            const nls = normalizeName(svc);
+            return lk === ls || lk.includes(ls) || ls.includes(lk) || (nlk && nls && (nlk.includes(nls) || nls.includes(nlk)));
+          });
           const svcStatus = parsedKey ? serviceStatus[parsedKey] : 'Stopped';
           return (
             <div key={svc} className="flex items-center justify-between text-xs px-2 py-1.5 rounded bg-slate-950/50 border border-slate-800">
