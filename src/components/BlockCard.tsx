@@ -71,6 +71,7 @@ export default function BlockCard({ block, onRun, onStop, onInspect, onDelete }:
   const [noStopFunctions, setNoStopFunctions] = useState(false);
   const [localBlock, setLocalBlock] = useState(block);
   const [error, setError] = useState<string | null>(null);
+  const [startingService, setStartingService] = useState<string | null>(null);
 
   // Keep localBlock in sync with the parent block prop (e.g. after edit saves update the name/path
   // or after status check). Always update check_output if present.
@@ -141,6 +142,20 @@ export default function BlockCard({ block, onRun, onStop, onInspect, onDelete }:
       setError(`Run failed: ${msg}`);
     } finally {
       setRunning(false);
+    }
+  };
+
+  const handleRunService = async (svc: string) => {
+    setError(null);
+    setStartingService(svc);
+    try {
+      await api.runFunction(block.script_path, svc);
+      setTimeout(handleCheck, 2000);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      setError(`Run ${svc} failed: ${msg}`);
+    } finally {
+      setStartingService(null);
     }
   };
 
@@ -254,10 +269,20 @@ export default function BlockCard({ block, onRun, onStop, onInspect, onDelete }:
                 return lk === ls || lk.includes(ls) || ls.includes(lk) || (nlk && nls && (nlk.includes(nls) || nls.includes(nlk)));
               });
               const svcStatus = parsedKey ? serviceStatus[parsedKey] : 'Stopped';
+              const isServiceRunning = ['running', 'active', 'online', 'up', 'ready'].includes(svcStatus.toLowerCase());
               return (
                 <div key={svc} className="flex items-center justify-between text-xs px-2 py-1.5 rounded bg-slate-950/50 border border-slate-800">
                   <span className="text-slate-400">{svc}</span>
-                  <span className={`font-mono ${serviceColor(svcStatus)}`}>{svcStatus}</span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      onClick={() => handleRunService(svc)}
+                      disabled={startingService === svc || isServiceRunning || running}
+                      className={`px-2 py-0.5 text-[10px] rounded border border-slate-600 ${isServiceRunning || running ? 'bg-slate-800 text-slate-500 disabled:opacity-50' : 'bg-blue-600 text-white hover:bg-blue-500'} transition-colors`}
+                    >
+                      {startingService === svc ? '…' : 'Run'}
+                    </button>
+                    <span className={`font-mono ${serviceColor(svcStatus)}`}>{svcStatus}</span>
+                  </div>
                 </div>
               );
             })}

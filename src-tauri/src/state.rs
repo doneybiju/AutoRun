@@ -35,6 +35,7 @@ pub struct BlockStatus {
 pub struct AppState {
     pub blocks: Mutex<HashMap<String, Block>>,
     pub services: std::sync::Arc<Mutex<HashMap<String, ServiceHandle>>>,
+    pub started_functions: std::sync::Arc<Mutex<HashMap<String, ServiceHandle>>>,
 }
 
 impl AppState {

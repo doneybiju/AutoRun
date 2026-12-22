@@ -218,6 +218,41 @@ pub fn detect_stop_functions(script_path: String) -> Result<Vec<String>, String>
 }
 
 #[tauri::command]
+pub fn run_function(state: State<'_, AppState>, script_path: String, function_name: String) -> Result<(), String> {
+    // Check if this specific start function is already running
+    let key = format!("{}::{}", script_path, function_name);
+    {
+        let mut started = state.started_functions.lock().unwrap();
+        // Clean up dead processes so the key can be reused (e.g. VM failed to start)
+        started.retain(|_, handle| handle.is_alive());
+        if started.contains_key(&key) {
+            return Err(format!("{} is already running", function_name));
+        }
+    }
+
+    // Dot-source the PS1 file then call the specific Start-* function directly.
+    // detect_start_functions strips the "Start-" prefix from names, so re-add it here
+    // so the dot-sourced call resolves to the actual function defined in the script.
+    let prefixed_name = if function_name.starts_with("Start-") {
+        function_name.clone()
+    } else {
+        format!("Start-{}", function_name)
+    };
+    let command_text = format!(
+        ". '{}'; {}",
+        script_path.replace("'", "''"),
+        prefixed_name.replace("'", "''")
+    );
+
+    let status_arc = Arc::new(Mutex::new(ServiceStatus::Running));
+    let handle = Runner::spawn_ps_command(&command_text, status_arc)?;
+
+    let mut started = state.started_functions.lock().unwrap();
+    started.insert(key, handle);
+
+    Ok(())
+}
+#[tauri::command]
 pub fn stop_function(script_path: String, function_name: String) -> Result<(), String> {
     // Dot-source the PS1 file then call the specific Stop-* function
     let command_text = format!(

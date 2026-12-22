@@ -34,6 +34,9 @@ export const api = {
   async stopFunction(scriptPath: string, functionName: string): Promise<void> {
     await invoke('stop_function', { scriptPath, functionName });
   },
+  async runFunction(scriptPath: string, functionName: string): Promise<void> {
+    await invoke('run_function', { scriptPath, functionName });
+  },
   async pickPs1File(): Promise<string> {
     return await invoke('pick_ps1_file');
   },

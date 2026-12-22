@@ -3,7 +3,6 @@ mod runner;
 mod state;
 
 use tauri::{Manager, State};
-use tauri_plugin_dialog::DialogExt;
 use crate::state::AppState;
 
 fn main() {
@@ -34,6 +33,7 @@ fn main() {
             commands::check_block,
             commands::detect_stop_functions,
             commands::detect_start_functions,
+            commands::run_function,
             commands::stop_function,
             commands::pick_ps1_file,
         ])

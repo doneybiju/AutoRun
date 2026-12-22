@@ -20,6 +20,21 @@ pub struct ServiceHandle {
     pub status: Arc<Mutex<crate::state::ServiceStatus>>,
 }
 
+impl ServiceHandle {
+    pub fn is_alive(&self) -> bool {
+        unsafe {
+            let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, self.pid);
+            if h.is_null() {
+                return false;
+            }
+            let mut code: u32 = STILL_ACTIVE as u32;
+            let result = GetExitCodeProcess(h, &mut code);
+            CloseHandle(h);
+            result != 0 && code == STILL_ACTIVE as u32
+        }
+    }
+}
+
 unsafe impl Send for ServiceHandle {}
 unsafe impl Sync for ServiceHandle {}
 
@@ -107,6 +122,61 @@ impl Runner {
         } else {
             Err(if !stderr.is_empty() { stderr } else { stdout })
         }
+    }
+
+    pub fn spawn_ps_command(
+        command_text: &str,
+        status_arc: Arc<Mutex<crate::state::ServiceStatus>>,
+    ) -> Result<ServiceHandle, String> {
+        if command_text.trim().is_empty() {
+            return Err("Empty command text".into());
+        }
+
+        *status_arc.lock().unwrap() = crate::state::ServiceStatus::Running;
+
+        let mut command = Command::new("powershell");
+        command.arg("-NoProfile");
+        command.arg("-ExecutionPolicy");
+        command.arg("Bypass");
+        command.arg("-Command");
+        command.arg(command_text);
+        command.creation_flags(CREATE_NO_WINDOW);
+        command.stdin(Stdio::null());
+        command.stdout(Stdio::null());
+        command.stderr(Stdio::null());
+
+        let child = command.spawn().map_err(|e| format!("Failed to spawn command: {e}"))?;
+        let pid = child.id();
+
+        let job_handle = unsafe {
+            let job = CreateJobObjectW(std::ptr::null_mut(), std::ptr::null());
+            if !job.is_null() {
+                let mut info: JOBOBJECT_BASIC_LIMIT_INFORMATION = std::mem::zeroed();
+                info.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                SetInformationJobObject(
+                    job,
+                    windows_sys::Win32::System::JobObjects::JobObjectBasicLimitInformation,
+                    &info as *const _ as *const _,
+                    std::mem::size_of::<JOBOBJECT_BASIC_LIMIT_INFORMATION>() as u32,
+                );
+                let process_handle = OpenProcess(
+                    PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION,
+                    0,
+                    pid,
+                );
+                if !process_handle.is_null() {
+                    AssignProcessToJobObject(job, process_handle);
+                    CloseHandle(process_handle);
+                }
+            }
+            job
+        };
+
+        Ok(ServiceHandle {
+            pid,
+            job_handle,
+            status: status_arc,
+        })
     }
 
     pub fn execute_ps_command(command_text: &str) -> Result<String, String> {
