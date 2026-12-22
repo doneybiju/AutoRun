@@ -23,6 +23,7 @@ export interface BlockStatus {
   script_path: string;
   status: ServiceStatus;
   check_output?: string | null;
+  order?: number;
 }
 
 export interface StopFunctionInfo {

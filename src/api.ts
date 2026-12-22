@@ -40,4 +40,7 @@ export const api = {
   async pickPs1File(): Promise<string> {
     return await invoke('pick_ps1_file');
   },
+  async reorderBlocks(orderedIds: string[]): Promise<void> {
+    await invoke('reorder_blocks', { orderedIds });
+  },
 };

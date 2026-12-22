@@ -1,16 +1,59 @@
 use tauri::State;
 use tauri_plugin_dialog::DialogExt;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use serde::Deserialize;
 use crate::runner::Runner;
 use crate::state::{AppState, Block, BlockStatus, ServiceStatus};
 
+fn config_dir(state: &AppState) -> Result<PathBuf, String> {
+    state
+        .config_dir
+        .lock()
+        .unwrap()
+        .clone()
+        .ok_or_else(|| "Config directory not initialized".to_string())
+}
+
+fn persist_blocks(state: &AppState) -> Result<(), String> {
+    let cd = config_dir(state)?;
+    let blocks = state.blocks.lock().unwrap();
+    AppState::save_blocks(&cd, &blocks)
+}
+
+pub fn start_block_inner(state: &AppState, block: &Block) -> Result<(), String> {
+    // Check if script has any Start-* functions before attempting to run
+    let detect_command = format!(
+        "$File = '{}'; $AST = [System.Management.Automation.Language.Parser]::ParseFile($File,[ref]$null,[ref]$null); $Funcs = $AST.FindAll({{ param($Node) $Node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $Node.Name -match '^Start-.+' }}, $true); if ($Funcs.Count -gt 0) {{ 'HAS_START' }} else {{ 'NO_START' }}",
+        block.script_path.replace("'", "''")
+    );
+    let detection = match Runner::execute_ps_command(&detect_command) {
+        Ok(out) => out.trim().to_string(),
+        Err(e) => return Err(format!("Failed to detect start functions in script {}: {}", block.script_path, e)),
+    };
+    if detection == "NO_START" {
+        return Err(format!("No Start function found in script: {}", block.script_path));
+    }
+
+    let status_arc = Arc::new(Mutex::new(ServiceStatus::Starting));
+    // Explicitly pass -Action Run for public-facing consistency
+    let run_args = vec!["-Action".to_string(), "Run".to_string()];
+    let handle = Runner::spawn_ps1_args(&block.script_path, &run_args, status_arc)?;
+
+    let mut services = state.services.lock().unwrap();
+    services.insert(block.id.clone(), handle);
+
+    Ok(())
+}
+
 #[tauri::command]
 pub fn list_blocks(state: State<'_, AppState>) -> Result<Vec<BlockStatus>, String> {
-    let blocks = {
+    let mut blocks = {
         let b = state.blocks.lock().unwrap();
         b.values().cloned().collect::<Vec<Block>>()
     };
+    // Sort by order field so the dashboard displays blocks in the user's chosen order
+    blocks.sort_by_key(|b| b.order);
 
     let services = state.services.lock().unwrap();
 
@@ -34,6 +77,8 @@ pub fn list_blocks(state: State<'_, AppState>) -> Result<Vec<BlockStatus>, Strin
             script_path: block.script_path.clone(),
             status,
             check_output: None,
+            auto_start: block.auto_start,
+            order: block.order,
         });
     }
 
@@ -52,14 +97,20 @@ pub fn create_block(state: State<'_, AppState>, block: Block) -> Result<(), Stri
     if blocks.contains_key(&block.id) {
         return Err(format!("Block {} already exists", block.id));
     }
-    blocks.insert(block.id.clone(), block);
+    let block = block.clone();
+    blocks.insert(block.id.clone(), block.clone());
+    drop(blocks);
+    persist_blocks(&state)?;
     Ok(())
 }
 
 #[tauri::command]
 pub fn save_block(state: State<'_, AppState>, block: Block) -> Result<(), String> {
     let mut blocks = state.blocks.lock().unwrap();
-    blocks.insert(block.id.clone(), block);
+    blocks.insert(block.id.clone(), block.clone());
+    let block = block.clone();
+    drop(blocks);
+    persist_blocks(&state)?;
     Ok(())
 }
 
@@ -69,7 +120,10 @@ pub fn update_block(state: State<'_, AppState>, block: Block) -> Result<(), Stri
     if !blocks.contains_key(&block.id) {
         return Err(format!("Block {} not found", block.id));
     }
-    blocks.insert(block.id.clone(), block);
+    let block = block.clone();
+    blocks.insert(block.id.clone(), block.clone());
+    drop(blocks);
+    persist_blocks(&state)?;
     Ok(())
 }
 
@@ -77,10 +131,12 @@ pub fn update_block(state: State<'_, AppState>, block: Block) -> Result<(), Stri
 pub fn delete_block(state: State<'_, AppState>, id: String) -> Result<(), String> {
     let mut blocks = state.blocks.lock().unwrap();
     blocks.remove(&id);
+    drop(blocks);
     let mut services = state.services.lock().unwrap();
     if let Some(h) = services.remove(&id) {
         Runner::stop(h);
     }
+    persist_blocks(&state)?;
     Ok(())
 }
 
@@ -90,28 +146,19 @@ pub fn run_block(state: State<'_, AppState>, id: String) -> Result<(), String> {
         let blocks = state.blocks.lock().unwrap();
         blocks.get(&id).cloned().ok_or_else(|| format!("Block {} not found", id))?
     };
+    start_block_inner(&state, &block)
+}
 
-    // Check if script has any Start-* functions before attempting to run
-    let detect_command = format!(
-        "$File = '{}'; $AST = [System.Management.Automation.Language.Parser]::ParseFile($File,[ref]$null,[ref]$null); $Funcs = $AST.FindAll({{ param($Node) $Node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $Node.Name -match '^Start-.+' }}, $true); if ($Funcs.Count -gt 0) {{ 'HAS_START' }} else {{ 'NO_START' }}",
-        block.script_path.replace("'", "''")
-    );
-    let detection = match Runner::execute_ps_command(&detect_command) {
-        Ok(out) => out.trim().to_string(),
-        Err(e) => return Err(format!("Failed to detect start functions in script {}: {}", block.script_path, e)),
-    };
-    if detection == "NO_START" {
-        return Err(format!("No Start function found in script: {}", block.script_path));
-    }
-
-    let status_arc = Arc::new(Mutex::new(ServiceStatus::Starting));
-    // Explicitly pass -Action Run for public-facing consistency
-    let run_args = vec!["-Action".to_string(), "Run".to_string()];
-    let handle = Runner::spawn_ps1_args(&block.script_path, &run_args, status_arc)?;
-
-    let mut services = state.services.lock().unwrap();
-    services.insert(id, handle);
-
+#[tauri::command]
+pub fn set_auto_start(state: State<'_, AppState>, id: String, auto_start: bool) -> Result<(), String> {
+    let mut blocks = state.blocks.lock().unwrap();
+    let block = blocks
+        .get_mut(&id)
+        .ok_or_else(|| format!("Block {} not found", id))?;
+    block.auto_start = auto_start;
+    let block = block.clone();
+    drop(blocks);
+    persist_blocks(&state)?;
     Ok(())
 }
 
@@ -152,7 +199,7 @@ pub fn check_block(state: State<'_, AppState>, id: String) -> Result<BlockStatus
 
     // Robust status parsing for public release
     let lower = output.to_lowercase();
-    
+
     // 1. Check for explicit JSON status if the user wants to be structured
     // Expected: { "status": "Active" }
     #[derive(Deserialize)]
@@ -167,17 +214,17 @@ pub fn check_block(state: State<'_, AppState>, id: String) -> Result<BlockStatus
     } else {
         // 2. Fallback to broad keyword scanning
         let mut lines = lower.lines().map(|s| s.trim());
-        
+
         // Scan for "Active", "Running", etc. as standalone words or status lines
-        if lines.clone().any(|l| 
+        if lines.clone().any(|l| {
             l == "active" || l == "running" || l == "online" || l == "up" ||
-            l.starts_with("status: active") || l.starts_with("status: running")
-        ) {
+                l.starts_with("status: active") || l.starts_with("status: running")
+        }) {
             ServiceStatus::Active
-        } else if lines.clone().any(|l| 
+        } else if lines.clone().any(|l| {
             l.contains("semi") || l.contains("partial") || l.contains("degraded") || l.contains("starting") ||
-            l.starts_with("status: semi") || l.starts_with("status: partial")
-        ) {
+                l.starts_with("status: semi") || l.starts_with("status: partial")
+        }) {
             ServiceStatus::SemiActive
         } else if lines.any(|l| l == "failed" || l.contains("error:") || l.starts_with("status: failed")) {
             ServiceStatus::Failed
@@ -192,6 +239,8 @@ pub fn check_block(state: State<'_, AppState>, id: String) -> Result<BlockStatus
         script_path: block.script_path.clone(),
         status,
         check_output: Some(output),
+        auto_start: block.auto_start,
+        order: block.order,
     })
 }
 
@@ -252,6 +301,7 @@ pub fn run_function(state: State<'_, AppState>, script_path: String, function_na
 
     Ok(())
 }
+
 #[tauri::command]
 pub fn stop_function(script_path: String, function_name: String) -> Result<(), String> {
     // Dot-source the PS1 file then call the specific Stop-* function
@@ -261,6 +311,19 @@ pub fn stop_function(script_path: String, function_name: String) -> Result<(), S
         function_name.replace("'", "''")
     );
     Runner::execute_ps_command(&command_text)?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn reorder_blocks(state: State<'_, AppState>, ordered_ids: Vec<String>) -> Result<(), String> {
+    let mut blocks = state.blocks.lock().unwrap();
+    for (index, id) in ordered_ids.iter().enumerate() {
+        if let Some(block) = blocks.get_mut(id) {
+            block.order = index as u32;
+        }
+    }
+    drop(blocks);
+    persist_blocks(&state)?;
     Ok(())
 }
 

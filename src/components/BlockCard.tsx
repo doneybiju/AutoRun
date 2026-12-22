@@ -10,54 +10,6 @@ interface Props {
   onDelete: (id: string) => void;
 }
 
-const statusColor = (status: string) => {
-  const s = status.toLowerCase();
-  if (['active', 'running', 'online', 'up', 'ready'].includes(s)) return 'bg-green-600 text-white shadow-[0_0_8px_rgba(34,197,94,0.4)]';
-  if (['starting', 'pending'].includes(s)) return 'bg-yellow-500 text-white shadow-[0_0_8px_rgba(234,179,8,0.4)]';
-  if (['semiactive', 'semi', 'partial', 'degraded'].includes(s)) return 'bg-orange-500 text-white shadow-[0_0_8px_rgba(249,115,22,0.4)]';
-  if (['failed', 'error'].includes(s)) return 'bg-red-500 text-white shadow-[0_0_8px_rgba(239,68,68,0.4)]';
-  return 'bg-slate-600 text-white';
-};
-
-const serviceColor = (status: string) => {
-  const s = status.toLowerCase();
-  if (['running', 'active', 'online', 'up', 'ready'].includes(s)) return 'text-green-400';
-  if (['starting', 'pending'].includes(s)) return 'text-yellow-400';
-  if (['semi', 'partial', 'degraded'].includes(s)) return 'text-orange-400';
-  if (['failed', 'error'].includes(s)) return 'text-red-400';
-  return 'text-slate-500';
-};
-
-const parseServiceStatus = (output?: string | null) => {
-  const statuses: Record<string, string> = {};
-  if (!output) return statuses;
-
-  // 1. Try to parse as JSON first (Most robust for public release)
-  try {
-    const data = JSON.parse(output);
-    if (data.services && typeof data.services === 'object') {
-      return data.services;
-    }
-    // Handle { "Service Name": "Status" } direct map
-    if (!data.status && Object.keys(data).length > 0) {
-      return data;
-    }
-  } catch (e) {
-    // Not JSON, fallback to line parsing
-  }
-
-  // 2. Line-based parsing with broader keywords
-  const lines = output.split(/\r?\n/);
-  for (const line of lines) {
-    // Capture "Service Name: Status" or "Service Name -> Status" or "Service Name [Status]"
-    const match = line.match(/^(.+?)(?::\s*|\s*[-=>]+\s*|\s+\[\s*)(Running|Stopped|Active|Inactive|Starting|Online|Offline|Up|Down|Failed|Ready|Starting)/i);
-    if (match) {
-      statuses[match[1].trim()] = match[2].trim();
-    }
-  }
-  return statuses;
-};
-
 export default function BlockCard({ block, onRun, onStop, onInspect, onDelete }: Props) {
   const [checking, setChecking] = useState(false);
   const [running, setRunning] = useState(false);
@@ -192,6 +144,35 @@ export default function BlockCard({ block, onRun, onStop, onInspect, onDelete }:
     setStopDropdownOpen(!stopDropdownOpen);
   };
 
+  const parseServiceStatus = (output: string | null): Record<string, string> => {
+    if (!output) return {};
+    const statuses: Record<string, string> = {};
+    const lines = output.split('\n').map((l) => l.trim()).filter(Boolean);
+    for (const line of lines) {
+      const match = line.match(/^(\S+):\s*(.+)$/);
+      if (match) {
+        statuses[match[1]] = match[2];
+      }
+    }
+    return statuses;
+  };
+
+  const serviceColor = (status: string): string => {
+    const s = status.toLowerCase();
+    if (['running', 'active', 'online', 'up', 'ready'].includes(s)) return 'text-green-400';
+    if (['semi', 'partial', 'degraded', 'starting'].includes(s)) return 'text-orange-400';
+    if (['failed', 'error'].includes(s)) return 'text-red-400';
+    return 'text-slate-400';
+  };
+
+  const statusColor = (status: string): string => {
+    const s = status.toLowerCase();
+    if (['active', 'running', 'online', 'up', 'ready'].includes(s)) return 'bg-green-500';
+    if (['semi', 'partial', 'degraded', 'starting'].includes(s)) return 'bg-orange-500';
+    if (['failed', 'error'].includes(s)) return 'bg-red-500';
+    return 'bg-slate-500';
+  };
+
   const serviceStatus = parseServiceStatus(localBlock.check_output);
 
   const dropdownRef = useRef<HTMLDivElement>(null);
@@ -219,26 +200,26 @@ export default function BlockCard({ block, onRun, onStop, onInspect, onDelete }:
           </button>
         </div>
       )}
-    <div className="flex items-center justify-between mb-3">
+      <div className="flex items-center justify-between mb-3">
         <div className="flex items-center gap-2">
           <h3 className="font-semibold text-slate-100">{localBlock.name}</h3>
           <button
-            className="p-1 text-slate-400 hover:text-blue-400 hover:bg-slate-800 rounded transition-colors"
-            title="Inspect block"
             onClick={(e) => {
               e.stopPropagation();
               onInspect(localBlock);
             }}
+            className="p-1 text-slate-400 hover:text-blue-400 hover:bg-slate-800 rounded transition-colors"
+            title="Inspect block"
           >
             ✎
           </button>
           <button
-            className="p-1 text-red-500 hover:text-red-400 hover:bg-red-900/30 rounded transition-colors"
-            title="Delete block"
             onClick={(e) => {
               e.stopPropagation();
               onDelete(localBlock.id);
             }}
+            className="p-1 text-red-500 hover:text-red-400 hover:bg-red-900/30 rounded transition-colors"
+            title="Delete block"
           >
             ✕
           </button>
@@ -248,7 +229,6 @@ export default function BlockCard({ block, onRun, onStop, onInspect, onDelete }:
           <span className="text-[10px] font-semibold tracking-wide uppercase text-slate-400">{localBlock.status}</span>
         </div>
       </div>
-
       <div className="space-y-2 mb-3">
         {startFunctions.length === 0 ? (
           <div className="text-xs text-slate-500 p-2 rounded bg-slate-950/50 border border-slate-800/50">
@@ -257,10 +237,8 @@ export default function BlockCard({ block, onRun, onStop, onInspect, onDelete }:
         ) : (
           <>
             {startFunctions.map((svc) => {
-              // Match start function name against parsed status names with normalization
               const normalizeName = (name: string) =>
                 name.toLowerCase().replace(/service|stack|docker|app/g, '').trim();
-
               const parsedKey = Object.keys(serviceStatus).find((k) => {
                 const lk = k.toLowerCase();
                 const ls = svc.toLowerCase();

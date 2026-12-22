@@ -17,6 +17,7 @@ function DashboardBody() {
     handleToggle,
     handleSaveBlock,
     handleDeleteBlock,
+    handleReorderBlocks,
     selectedBlock,
     setSelectedBlock,
     drawerOpen,
@@ -28,6 +29,22 @@ function DashboardBody() {
     isOnMap,
     setIsOnMap,
   } = useApp();
+  const [settingsMenuOpen, setSettingsMenuOpen] = React.useState(false);
+
+  const toggleSettingsMenu = () => {
+    setSettingsMenuOpen((prev) => !prev);
+  };
+
+  // Close settings menu when clicking outside
+  React.useEffect(() => {
+    const handleClickOutside = (event: MouseEvent) => {
+      if (settingsMenuOpen && !event.target.closest('[aria-label="Settings"]')) {
+        setSettingsMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, [settingsMenuOpen]);
 
   const handleInspect = async (block: BlockStatus) => {
     try {
@@ -63,14 +80,14 @@ function DashboardBody() {
               <span className="w-1 h-1 rounded-full bg-green-500" /> Systems OK
             </div>
           </div>
-          <div className="relative">
-            <button className="p-1.5 text-slate-400 hover:text-white hover:bg-slate-800 rounded">
-              🔔
-            </button>
-          </div>
-          <div className="relative">
-            <button className="p-1.5 text-slate-400 hover:text-white hover:bg-slate-800 rounded">
-              👤
+          <div className="relative group">
+            <button
+              onClick={toggleSettingsMenu}
+              className="p-1.5 text-slate-400 hover:text-white hover:bg-slate-800 rounded"
+              title="Settings"
+              aria-label="Settings"
+            >
+              ⚙️
             </button>
           </div>
         </div>
@@ -90,6 +107,7 @@ function DashboardBody() {
         onDelete={handleDeleteBlock}
         isOnMap={isOnMap}
         onToggle={handleToggle}
+        onReorder={handleReorderBlocks}
       />
       {drawerOpen && selectedBlock && (
         <BlockDrawer

@@ -19,6 +19,9 @@ interface AppContextType {
   handleToggle: (id: string, on: boolean) => Promise<void>;
   handleSaveBlock: (block: Block) => Promise<void>;
   handleDeleteBlock: (id: string) => void;
+  handleReorderBlocks: (orderedIds: string[]) => Promise<void>;
+  isOnMap: Record<string, boolean>;
+  setIsOnMap: React.Dispatch<React.SetStateAction<Record<string, boolean>>>;
 }
 
 const AppContext = createContext<AppContextType | null>(null);
@@ -114,6 +117,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     api.deleteBlock(id).then(refresh).catch(console.error);
   };
 
+  const handleReorderBlocks = async (orderedIds: string[]) => {
+    try {
+      await api.reorderBlocks(orderedIds);
+      refresh();
+    } catch (e: any) {
+      console.error('reorderBlocks failed', e);
+      window.alert(`Reorder failed: ${e}`);
+    }
+  };
+
   return (
     <AppContext.Provider
       value={{
@@ -133,6 +146,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         handleToggle,
         handleSaveBlock,
         handleDeleteBlock,
+        handleReorderBlocks,
         isOnMap,
         setIsOnMap,
       }}
