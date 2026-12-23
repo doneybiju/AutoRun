@@ -21,17 +21,15 @@ export default function Dashboard({ blocks, onRun, onStop, onCheck, onInspect, o
   const dragCardEl = useRef<HTMLElement | null>(null);
 
   const handleMouseDown = (e: React.MouseEvent, id: string) => {
-    // Only left click starts a drag
     if (e.button !== 0) return;
     const target = e.target as HTMLElement;
-    // Don't start drag if clicking on buttons/interactive elements inside the card
     if (target.closest('button, input, select, textarea, [role="button"]')) return;
 
     setDraggedId(id);
     setHoverOverId(null);
     dragStartPos.current = { x: e.clientX, y: e.clientY };
     dragCardEl.current = e.currentTarget as HTMLElement;
-    (e.currentTarget as HTMLElement).classList.add('opacity-50', 'pointer-events-none');
+    (e.currentTarget as HTMLElement).classList.add('opacity-0', 'pointer-events-none');
     e.preventDefault();
   };
 
@@ -40,8 +38,6 @@ export default function Dashboard({ blocks, onRun, onStop, onCheck, onInspect, o
 
     const dx = e.clientX - dragStartPos.current.x;
     const dy = e.clientY - dragStartPos.current.y;
-
-    // Only start visual drag after moving more than 5px (avoid accidental drags on click)
     if (Math.abs(dx) < 5 && Math.abs(dy) < 5) return;
 
     dragCardEl.current.style.position = 'fixed';
@@ -49,10 +45,11 @@ export default function Dashboard({ blocks, onRun, onStop, onCheck, onInspect, o
     dragCardEl.current.style.top = `${e.clientY}px`;
     dragCardEl.current.style.zIndex = '1000';
     dragCardEl.current.style.width = '300px';
-    dragCardEl.current.style.opacity = '0.8';
+    dragCardEl.current.style.opacity = '0.9';
     dragCardEl.current.style.transform = 'none';
+    dragCardEl.current.style.boxShadow = '0 20px 40px -10px rgba(0, 0, 0, 0.5)';
+    dragCardEl.current.style.borderColor = 'rgba(59, 130, 246, 0.5)';
 
-    // Find which card the mouse is over (excluding the dragged card itself)
     const elements = document.querySelectorAll<HTMLElement>('[data-draggable-id]');
     let overId: string | null = null;
     for (const el of elements) {
@@ -75,7 +72,6 @@ export default function Dashboard({ blocks, onRun, onStop, onCheck, onInspect, o
   const handleMouseUp = useCallback(async (e: MouseEvent) => {
     if (!draggedId) return;
 
-    // Restore dragged card styles
     if (dragCardEl.current) {
       dragCardEl.current.style.position = '';
       dragCardEl.current.style.left = '';
@@ -84,7 +80,9 @@ export default function Dashboard({ blocks, onRun, onStop, onCheck, onInspect, o
       dragCardEl.current.style.width = '';
       dragCardEl.current.style.opacity = '';
       dragCardEl.current.style.transform = '';
-      dragCardEl.current.classList.remove('opacity-50', 'pointer-events-none');
+      dragCardEl.current.style.boxShadow = '';
+      dragCardEl.current.style.borderColor = '';
+      dragCardEl.current.classList.remove('opacity-0', 'pointer-events-none');
       dragCardEl.current = null;
     }
 
@@ -123,10 +121,16 @@ export default function Dashboard({ blocks, onRun, onStop, onCheck, onInspect, o
   }, [handleMouseMove, handleMouseUp]);
 
   return (
-    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
       {blocks.length === 0 ? (
-        <div className="col-span-3 bg-slate-900 border border-slate-800 rounded-xl p-10 text-center text-slate-400">
-          No blocks yet. Add one to get started.
+        <div className="col-span-full premium-card flex flex-col items-center justify-center py-16 text-center">
+          <div className="w-12 h-12 bg-slate-800 rounded-2xl flex items-center justify-center mb-4">
+            <span className="text-xl">📦</span>
+          </div>
+          <h3 className="text-lg font-semibold text-slate-200 mb-2">No blocks yet</h3>
+          <p className="text-slate-400 text-sm max-w-xs">
+            Add your first block to get started. Blocks group related commands and services together.
+          </p>
         </div>
       ) : (
         blocks.map((block) => (
@@ -135,7 +139,7 @@ export default function Dashboard({ blocks, onRun, onStop, onCheck, onInspect, o
             data-draggable-id={block.id}
             onMouseDown={(e) => handleMouseDown(e, block.id)}
             draggable={false}
-            className="relative cursor-grab"
+            className="relative cursor-grab group"
           >
             <BlockCard
               key={block.id}
@@ -149,11 +153,11 @@ export default function Dashboard({ blocks, onRun, onStop, onCheck, onInspect, o
               onToggle={onToggle}
             />
             {hoverOverId === block.id && (
-              <div className="absolute -inset-0.5 bg-orange-500/30 border border-orange-500/50 rounded-lg pointer-events-none z-10" />
+              <div className="absolute -inset-0.5 rounded-2xl bg-gradient-to-tr from-blue-500/20 to-purple-500/20 border border-blue-500/40 shadow-[0_0_20px_rgba(59,130,246,0.15)] pointer-events-none z-10 transition-all duration-200" />
             )}
             {draggedId === block.id && (
-              <div className="absolute inset-0 bg-blue-500/20 border border-blue-500/50 rounded-lg pointer-events-none">
-                <span className="absolute top-1 left-1 bg-blue-500 text-white text-xs px-2 py-0.5 rounded">Dragging</span>
+              <div className="absolute inset-0 rounded-2xl bg-blue-500/10 border border-blue-500/30 shadow-[0_0_30px_rgba(59,130,246,0.1)] pointer-events-none">
+                <span className="absolute top-2 left-2 bg-blue-600 text-white text-[10px] font-bold px-2 py-1 rounded-lg tracking-tighter uppercase shadow-[0_0_8px_rgba(59,130,246,0.6)]">Dragging</span>
               </div>
             )}
           </div>

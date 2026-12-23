@@ -24,6 +24,7 @@ export default function BlockCard({ block, onRun, onStop, onInspect, onDelete }:
   const [localBlock, setLocalBlock] = useState(block);
   const [error, setError] = useState<string | null>(null);
   const [startingService, setStartingService] = useState<string | null>(null);
+  const [stoppingService, setStoppingService] = useState<string | null>(null);
 
   // Keep localBlock in sync with the parent block prop (e.g. after edit saves update the name/path
   // or after status check). Always update check_output if present.
@@ -111,6 +112,20 @@ export default function BlockCard({ block, onRun, onStop, onInspect, onDelete }:
     }
   };
 
+  const handleStopService = async (svc: string) => {
+    setError(null);
+    setStoppingService(svc);
+    try {
+      await api.stopFunction(block.script_path, svc);
+      setTimeout(handleCheck, 2000);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      setError(`Stop ${svc} failed: ${msg}`);
+    } finally {
+      setStoppingService(null);
+    }
+  };
+
   const handleStopAll = async () => {
     setError(null);
     setStopping(true);
@@ -187,7 +202,7 @@ export default function BlockCard({ block, onRun, onStop, onInspect, onDelete }:
   }, []);
 
   return (
-    <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 hover:border-slate-600 transition-colors group">
+    <div className="premium-card group">
       {error && (
         <div className="mb-3 p-3 rounded bg-red-900/50 border border-red-500/30 text-red-400 text-sm">
           {error}
@@ -229,7 +244,8 @@ export default function BlockCard({ block, onRun, onStop, onInspect, onDelete }:
           <span className="text-[10px] font-semibold tracking-wide uppercase text-slate-400">{localBlock.status}</span>
         </div>
       </div>
-      <div className="space-y-2 mb-3">
+      <div className="flex-1 flex flex-col min-h-0">
+        <div className="space-y-2 mb-3 min-h-[136px] max-h-[136px] overflow-y-auto pr-2">
         {startFunctions.length === 0 ? (
           <div className="text-xs text-slate-500 p-2 rounded bg-slate-950/50 border border-slate-800/50">
             No Start functions found in script
@@ -252,13 +268,23 @@ export default function BlockCard({ block, onRun, onStop, onInspect, onDelete }:
                 <div key={svc} className="flex items-center justify-between text-xs px-2 py-1.5 rounded bg-slate-950/50 border border-slate-800">
                   <span className="text-slate-400">{svc}</span>
                   <div className="flex items-center gap-1">
-                    <button
-                      onClick={() => handleRunService(svc)}
-                      disabled={startingService === svc || isServiceRunning || running}
-                      className={`px-2 py-0.5 text-[10px] rounded border border-slate-600 ${isServiceRunning || running ? 'bg-slate-800 text-slate-500 disabled:opacity-50' : 'bg-blue-600 text-white hover:bg-blue-500'} transition-colors`}
-                    >
-                      {startingService === svc ? '…' : 'Run'}
-                    </button>
+                    {isServiceRunning ? (
+                      <button
+                        onClick={() => handleStopService(svc)}
+                        disabled={stoppingService === svc}
+                        className={`px-2 py-0.5 text-[10px] rounded border border-red-600 ${stoppingService === svc ? 'bg-red-900/50 text-red-400 disabled:opacity-50' : 'bg-red-600 text-white hover:bg-red-500 active:bg-red-700'} transition-colors`}
+                      >
+                        {stoppingService === svc ? '…' : 'Stop'}
+                      </button>
+                    ) : (
+                      <button
+                        onClick={() => handleRunService(svc)}
+                        disabled={startingService === svc || isServiceRunning || running}
+                        className={`px-2 py-0.5 text-[10px] rounded border border-blue-600 ${startingService === svc || isServiceRunning || running ? 'bg-slate-800 text-slate-500 disabled:opacity-50' : 'bg-blue-600 text-white hover:bg-blue-500 active:bg-blue-700'} transition-colors`}
+                      >
+                        {startingService === svc ? '…' : 'Run'}
+                      </button>
+                    )}
                     <span className={`font-mono ${serviceColor(svcStatus)}`}>{svcStatus}</span>
                   </div>
                 </div>
@@ -266,6 +292,7 @@ export default function BlockCard({ block, onRun, onStop, onInspect, onDelete }:
             })}
           </>
         )}
+      </div>
       </div>
       <div className="flex flex-wrap gap-2">
         <button

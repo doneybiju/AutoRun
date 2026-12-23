@@ -35,7 +35,6 @@ function DashboardBody() {
     setSettingsMenuOpen((prev) => !prev);
   };
 
-  // Close settings menu when clicking outside
   React.useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
       if (settingsMenuOpen && !event.target.closest('[aria-label="Settings"]')) {
@@ -63,68 +62,80 @@ function DashboardBody() {
 
   return (
     <ErrorBoundary>
-      <header className="mb-6 flex items-center justify-between px-4">
-        <div className="flex items-center gap-4">
-          <div className="w-2 h-2 rounded-full bg-blue-500 shadow-[0_0_10px_rgba(59,130,246,0.6)]" />
-          <h1 className="text-lg font-semibold text-blue-400 tracking-tight">AutoRun</h1>
-        </div>
-        <div className="flex items-center gap-3">
-          <div className="hidden md:flex items-center gap-2 bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5">
-            <input
-              type="text"
-              placeholder="Search blocks…"
-              className="bg-transparent text-xs text-slate-300 focus:outline-none w-24"
-            />
-            <div className="w-px h-3 bg-slate-700 mx-1" />
-            <div className="flex items-center gap-1 px-2 py-0.5 bg-slate-800 rounded text-xs text-blue-400 border border-slate-600">
-              <span className="w-1 h-1 rounded-full bg-green-500" /> Systems OK
+      <div className="relative min-h-[calc(100vh-24px)]">
+        <header className="mb-6 px-4">
+          <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+            <div className="flex items-center gap-3">
+              <div className="w-3 h-3 rounded-full bg-blue-500 shadow-[0_0_12px_rgba(59,130,246,0.6)] animate-pulse" />
+              <div>
+                <h1 className="text-xl font-bold text-white tracking-tight">AutoRun</h1>
+                <p className="text-xs text-slate-400">Process &amp; automation launcher</p>
+              </div>
+            </div>
+            <div className="flex items-center gap-3 w-full lg:w-auto">
+              <div className="flex-1 max-w-xs hidden lg:flex items-center gap-2 bg-slate-900 border border-slate-800 rounded-xl px-3 py-2">
+                <div className="w-1 h-1 rounded-full bg-blue-500" />
+                <input
+                  type="text"
+                  placeholder="Search blocks…"
+                  className="bg-transparent text-sm text-slate-300 focus:outline-none w-full placeholder-slate-500"
+                />
+              </div>
+              <div className="flex items-center gap-1 px-2 py-1.5 bg-slate-800/50 border border-slate-700 rounded-xl text-xs text-blue-400">
+                <span className="w-1.5 h-1.5 rounded-full bg-green-500 animate-pulse" />
+                <span className="font-medium">Systems OK</span>
+              </div>
+              <div className="relative group">
+                <button
+                  onClick={toggleSettingsMenu}
+                  className="btn-icon"
+                  title="Settings"
+                  aria-label="Settings"
+                >
+                  ⚙️
+                </button>
+              </div>
+              <button
+                onClick={handleNewBlock}
+                className="btn-primary"
+              >
+                + New Block
+              </button>
             </div>
           </div>
-          <div className="relative group">
-            <button
-              onClick={toggleSettingsMenu}
-              className="p-1.5 text-slate-400 hover:text-white hover:bg-slate-800 rounded"
-              title="Settings"
-              aria-label="Settings"
-            >
-              ⚙️
-            </button>
-          </div>
-        </div>
-        <button
-          onClick={handleNewBlock}
-          className="px-4 py-2 bg-blue-600 hover:bg-blue-500 rounded-lg text-white font-medium shadow-[0_0_12px_rgba(59,130,246,0.4)] transition-colors"
-        >
-          + New Block
-        </button>
-      </header>
-      <Dashboard
-        blocks={blocks}
-        onRun={handleRun}
-        onStop={handleStop}
-        onCheck={handleCheck}
-        onInspect={handleInspect}
-        onDelete={handleDeleteBlock}
-        isOnMap={isOnMap}
-        onToggle={handleToggle}
-        onReorder={handleReorderBlocks}
-      />
-      {drawerOpen && selectedBlock && (
-        <BlockDrawer
-          block={selectedBlock}
-          onClose={() => { setDrawerOpen(false); setSelectedBlock(null); }}
-          onEdit={(block) => { setEditingBlock(block); setModalOpen(true); setDrawerOpen(false); }}
-          onRun={handleRun}
-          onStop={handleStop}
-        />
-      )}
-      {modalOpen && (
-        <CreateBlockModal
-          block={editingBlock ?? undefined}
-          onClose={() => { setModalOpen(false); setEditingBlock(null); }}
-          onSave={handleSaveBlock}
-        />
-      )}
+        </header>
+
+        <main className="px-4 pb-8">
+          <Dashboard
+            blocks={blocks}
+            onRun={handleRun}
+            onStop={handleStop}
+            onCheck={handleCheck}
+            onInspect={handleInspect}
+            onDelete={handleDeleteBlock}
+            isOnMap={isOnMap}
+            onToggle={handleToggle}
+            onReorder={handleReorderBlocks}
+          />
+        </main>
+
+        {drawerOpen && selectedBlock && (
+          <BlockDrawer
+            block={selectedBlock}
+            onClose={() => { setDrawerOpen(false); setSelectedBlock(null); }}
+            onEdit={(block) => { setEditingBlock(block); setModalOpen(true); setDrawerOpen(false); }}
+            onRun={handleRun}
+            onStop={handleStop}
+          />
+        )}
+        {modalOpen && (
+          <CreateBlockModal
+            block={editingBlock ?? undefined}
+            onClose={() => { setModalOpen(false); setEditingBlock(null); }}
+            onSave={handleSaveBlock}
+          />
+        )}
+      </div>
     </ErrorBoundary>
   );
 }
@@ -132,9 +143,7 @@ function DashboardBody() {
 export default function App() {
   return (
     <AppProvider>
-      <div className="min-h-screen bg-slate-950 p-6 text-slate-100">
-        <DashboardBody />
-      </div>
+      <DashboardBody />
     </AppProvider>
   );
 }
