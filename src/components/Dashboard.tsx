@@ -1,168 +1,243 @@
-import React, { useState, useRef, useCallback, useEffect } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import type { BlockStatus } from '../types';
+import type { BlockMeta } from '../context';
 import BlockCard from './BlockCard';
+import QuickStartCard from './QuickStartCard';
 
 interface Props {
   blocks: BlockStatus[];
-  onRun: (id: string) => void;
-  onStop: (id: string) => void;
-  onCheck: (id: string) => void;
+  blocksLoaded?: boolean;
+  isFiltered?: boolean;
+  autoCheckOnLoad?: boolean;
   onInspect: (block: BlockStatus) => void;
   onDelete: (id: string) => void;
-  isOnMap: Record<string, boolean>;
-  onToggle: (id: string, on: boolean) => void;
+  onEdit: (block: BlockStatus) => void;
+  onAddBlock: () => void;
+  onStatusUpdate: (status: BlockStatus) => void;
+  onMetaUpdate: (id: string, meta: BlockMeta) => void;
+  onToggleAutoStart?: (id: string, autoStart: boolean) => void;
+  onNotify: (message: string, type?: 'info' | 'success' | 'warning' | 'error') => void;
   onReorder: (orderedIds: string[]) => Promise<void>;
 }
 
-export default function Dashboard({ blocks, onRun, onStop, onCheck, onInspect, onDelete, isOnMap, onToggle, onReorder }: Props) {
+interface DragSession {
+  id: string;
+  startX: number;
+  startY: number;
+  offsetX: number;
+  offsetY: number;
+  width: number;
+  height: number;
+  active: boolean;
+}
+
+export default function Dashboard({
+  blocks,
+  blocksLoaded = true,
+  isFiltered = false,
+  autoCheckOnLoad = true,
+  onInspect,
+  onDelete,
+  onEdit,
+  onAddBlock,
+  onStatusUpdate,
+  onMetaUpdate,
+  onToggleAutoStart,
+  onNotify,
+  onReorder,
+}: Props) {
   const [draggedId, setDraggedId] = useState<string | null>(null);
-  const [hoverOverId, setHoverOverId] = useState<string | null>(null);
-  const dragStartPos = useRef({ x: 0, y: 0 });
-  const dragCardEl = useRef<HTMLElement | null>(null);
+  const [dragOverId, setDragOverId] = useState<string | null>(null);
+  const [dragPos, setDragPos] = useState<{ left: number; top: number; width: number; height: number } | null>(null);
 
-  const handleMouseDown = (e: React.MouseEvent, id: string) => {
-    if (e.button !== 0) return;
-    const target = e.target as HTMLElement;
-    if (target.closest('button, input, select, textarea, [role="button"]')) return;
-
-    setDraggedId(id);
-    setHoverOverId(null);
-    dragStartPos.current = { x: e.clientX, y: e.clientY };
-    dragCardEl.current = e.currentTarget as HTMLElement;
-    (e.currentTarget as HTMLElement).classList.add('opacity-0', 'pointer-events-none');
-    e.preventDefault();
-  };
-
-  const handleMouseMove = useCallback((e: MouseEvent) => {
-    if (!draggedId || !dragCardEl.current) return;
-
-    const dx = e.clientX - dragStartPos.current.x;
-    const dy = e.clientY - dragStartPos.current.y;
-    if (Math.abs(dx) < 5 && Math.abs(dy) < 5) return;
-
-    dragCardEl.current.style.position = 'fixed';
-    dragCardEl.current.style.left = `${e.clientX}px`;
-    dragCardEl.current.style.top = `${e.clientY}px`;
-    dragCardEl.current.style.zIndex = '1000';
-    dragCardEl.current.style.width = '300px';
-    dragCardEl.current.style.opacity = '0.9';
-    dragCardEl.current.style.transform = 'none';
-    dragCardEl.current.style.boxShadow = '0 20px 40px -10px rgba(0, 0, 0, 0.5)';
-    dragCardEl.current.style.borderColor = 'rgba(59, 130, 246, 0.5)';
-
-    const elements = document.querySelectorAll<HTMLElement>('[data-draggable-id]');
-    let overId: string | null = null;
-    for (const el of elements) {
-      const id = el.dataset['draggableId'];
-      if (!id || id === draggedId) continue;
-      const rect = el.getBoundingClientRect();
-      if (
-        e.clientX >= rect.left &&
-        e.clientX <= rect.right &&
-        e.clientY >= rect.top &&
-        e.clientY <= rect.bottom
-      ) {
-        overId = id;
-        break;
-      }
-    }
-    setHoverOverId(overId);
-  }, [draggedId]);
-
-  const handleMouseUp = useCallback(async (e: MouseEvent) => {
-    if (!draggedId) return;
-
-    if (dragCardEl.current) {
-      dragCardEl.current.style.position = '';
-      dragCardEl.current.style.left = '';
-      dragCardEl.current.style.top = '';
-      dragCardEl.current.style.zIndex = '';
-      dragCardEl.current.style.width = '';
-      dragCardEl.current.style.opacity = '';
-      dragCardEl.current.style.transform = '';
-      dragCardEl.current.style.boxShadow = '';
-      dragCardEl.current.style.borderColor = '';
-      dragCardEl.current.classList.remove('opacity-0', 'pointer-events-none');
-      dragCardEl.current = null;
-    }
-
-    const targetId = hoverOverId;
-    setDraggedId(null);
-    setHoverOverId(null);
-
-    if (!targetId || targetId === draggedId) return;
-
-    const orderedIds = blocks
-      .map((b) => b.id)
-      .filter((id) => id !== draggedId);
-
-    const targetIndex = orderedIds.indexOf(targetId);
-    if (targetIndex !== -1) {
-      orderedIds.splice(targetIndex, 0, draggedId);
-    } else {
-      orderedIds.push(draggedId);
-    }
-
-    console.log('[drop-reorder]', orderedIds);
-    try {
-      await onReorder(orderedIds);
-    } catch (err) {
-      console.error('reorder failed', err);
-    }
-  }, [blocks, draggedId, hoverOverId, onReorder]);
+  const cardRefs = useRef<Record<string, HTMLElement | null>>({});
+  const dragSessionRef = useRef<DragSession | null>(null);
+  const dragOverIdRef = useRef<string | null>(null);
+  const blocksRef = useRef(blocks);
+  blocksRef.current = blocks;
 
   useEffect(() => {
-    document.addEventListener('mousemove', handleMouseMove);
-    document.addEventListener('mouseup', handleMouseUp);
-    return () => {
-      document.removeEventListener('mousemove', handleMouseMove);
-      document.removeEventListener('mouseup', handleMouseUp);
+    const handleMouseMove = (e: MouseEvent) => {
+      const session = dragSessionRef.current;
+      if (!session) return;
+
+      const dx = e.clientX - session.startX;
+      const dy = e.clientY - session.startY;
+      if (!session.active) {
+        if (Math.hypot(dx, dy) < 5) return;
+        session.active = true;
+        setDraggedId(session.id);
+        document.body.style.userSelect = 'none';
+      }
+
+      setDragPos({
+        left: e.clientX - session.offsetX,
+        top: e.clientY - session.offsetY,
+        width: session.width,
+        height: session.height,
+      });
+
+      // Hit test against all other card bounding rectangles
+      let hoveredId: string | null = null;
+      for (const b of blocksRef.current) {
+        if (b.id === session.id) continue;
+        const el = cardRefs.current[b.id];
+        if (!el) continue;
+        const rect = el.getBoundingClientRect();
+        if (
+          e.clientX >= rect.left &&
+          e.clientX <= rect.right &&
+          e.clientY >= rect.top &&
+          e.clientY <= rect.bottom
+        ) {
+          hoveredId = b.id;
+          break;
+        }
+      }
+
+      if (dragOverIdRef.current !== hoveredId) {
+        dragOverIdRef.current = hoveredId;
+        setDragOverId(hoveredId);
+      }
     };
-  }, [handleMouseMove, handleMouseUp]);
+
+    const handleMouseUp = async () => {
+      const session = dragSessionRef.current;
+      if (!session) return;
+
+      const targetId = dragOverIdRef.current;
+      const wasActive = session.active;
+      const sourceId = session.id;
+
+      dragSessionRef.current = null;
+      dragOverIdRef.current = null;
+      document.body.style.userSelect = '';
+      setDraggedId(null);
+      setDragOverId(null);
+      setDragPos(null);
+
+      if (!wasActive || !targetId || sourceId === targetId) return;
+
+      const currentBlocks = blocksRef.current;
+      const fromIdx = currentBlocks.findIndex((b) => b.id === sourceId);
+      const toIdx = currentBlocks.findIndex((b) => b.id === targetId);
+      if (fromIdx === -1 || toIdx === -1) return;
+
+      const next = [...currentBlocks];
+      const [moved] = next.splice(fromIdx, 1);
+      next.splice(toIdx, 0, moved);
+
+      await onReorder(next.map((b) => b.id));
+      onNotify(`Reordered "${moved.name}"`, 'info');
+    };
+
+    window.addEventListener('mousemove', handleMouseMove);
+    window.addEventListener('mouseup', handleMouseUp);
+    return () => {
+      window.removeEventListener('mousemove', handleMouseMove);
+      window.removeEventListener('mouseup', handleMouseUp);
+      document.body.style.userSelect = '';
+    };
+  }, [onNotify, onReorder]);
+
+  const handleCardMouseDown = (e: React.MouseEvent<HTMLElement>, blockId: string) => {
+    if (isFiltered || e.button !== 0) return;
+
+    const target = e.target as HTMLElement;
+    // Do not initiate drag when clicking buttons, inputs, switches, or interactive controls
+    if (
+      target.closest('button, input, label, a, select, textarea, .svc-switch, .inline-banner-close')
+    ) {
+      return;
+    }
+
+    const cardEl = cardRefs.current[blockId] ?? e.currentTarget;
+    const rect = cardEl.getBoundingClientRect();
+
+    dragSessionRef.current = {
+      id: blockId,
+      startX: e.clientX,
+      startY: e.clientY,
+      offsetX: e.clientX - rect.left,
+      offsetY: e.clientY - rect.top,
+      width: rect.width,
+      height: rect.height,
+      active: false,
+    };
+  };
+
+  const draggedBlock = draggedId ? blocks.find((b) => b.id === draggedId) ?? null : null;
+
+  if (blocksLoaded && blocks.length === 0 && !isFiltered) {
+    return (
+      <section className="first-run-wrap" aria-label="Get started">
+        <QuickStartCard onCreateBlock={onAddBlock} onNotify={onNotify} />
+      </section>
+    );
+  }
 
   return (
-    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
-      {blocks.length === 0 ? (
-        <div className="col-span-full premium-card flex flex-col items-center justify-center py-16 text-center">
-          <div className="w-12 h-12 bg-slate-800 rounded-2xl flex items-center justify-center mb-4">
-            <span className="text-xl">📦</span>
-          </div>
-          <h3 className="text-lg font-semibold text-slate-200 mb-2">No blocks yet</h3>
-          <p className="text-slate-400 text-sm max-w-xs">
-            Add your first block to get started. Blocks group related commands and services together.
-          </p>
-        </div>
-      ) : (
-        blocks.map((block) => (
+    <section className="blocks-grid" aria-label="Automation blocks">
+      {blocks.map((block) => (
+        <BlockCard
+          key={block.id}
+          block={block}
+          autoCheckOnLoad={autoCheckOnLoad}
+          onInspect={onInspect}
+          onDelete={onDelete}
+          onEdit={onEdit}
+          onStatusUpdate={onStatusUpdate}
+          onMetaUpdate={onMetaUpdate}
+          onToggleAutoStart={onToggleAutoStart}
+          onNotify={onNotify}
+          cardRef={(el) => {
+            cardRefs.current[block.id] = el;
+          }}
+          isDragging={draggedId === block.id}
+          isDragOver={dragOverId === block.id}
+          onMouseDown={(e) => handleCardMouseDown(e, block.id)}
+        />
+      ))}
+
+      <button type="button" className="add-block-card" onClick={onAddBlock}>
+        <span className="add-block-plus">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+            <line x1="12" y1="5" x2="12" y2="19" />
+            <line x1="5" y1="12" x2="19" y2="12" />
+          </svg>
+        </span>
+        <span className="add-block-label">Create New Automation Block</span>
+      </button>
+
+      {draggedBlock &&
+        dragPos &&
+        createPortal(
           <div
-            key={block.id}
-            data-draggable-id={block.id}
-            onMouseDown={(e) => handleMouseDown(e, block.id)}
-            draggable={false}
-            className="relative cursor-grab group"
+            style={{
+              position: 'fixed',
+              left: `${dragPos.left}px`,
+              top: `${dragPos.top}px`,
+              width: `${dragPos.width}px`,
+              height: `${dragPos.height}px`,
+              pointerEvents: 'none',
+              zIndex: 90,
+              opacity: 0.94,
+              transform: 'scale(1.02)',
+              boxShadow: '0 24px 50px rgba(0, 0, 0, 0.65)',
+              borderRadius: 'var(--radius-lg)',
+            }}
           >
             <BlockCard
-              key={block.id}
-              block={block}
-              onRun={onRun}
-              onStop={onStop}
-              onCheck={onCheck}
-              onInspect={onInspect}
-              onDelete={onDelete}
-              isOn={isOnMap[block.id] ?? false}
-              onToggle={onToggle}
+              block={draggedBlock}
+              autoCheckOnLoad={false}
+              isFloatingClone={true}
+              onInspect={() => {}}
+              onDelete={() => {}}
             />
-            {hoverOverId === block.id && (
-              <div className="absolute -inset-0.5 rounded-2xl bg-gradient-to-tr from-blue-500/20 to-purple-500/20 border border-blue-500/40 shadow-[0_0_20px_rgba(59,130,246,0.15)] pointer-events-none z-10 transition-all duration-200" />
-            )}
-            {draggedId === block.id && (
-              <div className="absolute inset-0 rounded-2xl bg-blue-500/10 border border-blue-500/30 shadow-[0_0_30px_rgba(59,130,246,0.1)] pointer-events-none">
-                <span className="absolute top-2 left-2 bg-blue-600 text-white text-[10px] font-bold px-2 py-1 rounded-lg tracking-tighter uppercase shadow-[0_0_8px_rgba(59,130,246,0.6)]">Dragging</span>
-              </div>
-            )}
-          </div>
-        ))
-      )}
-    </div>
+          </div>,
+          document.body,
+        )}
+    </section>
   );
 }
