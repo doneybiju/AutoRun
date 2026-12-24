@@ -1,33 +1,158 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import { api } from '../api';
 import type { BlockStatus } from '../types';
+import type { BlockMeta } from '../context';
 
 interface Props {
   block: BlockStatus;
-  onRun: (id: string) => void;
-  onStop: (id: string) => void;
   onInspect: (block: BlockStatus) => void;
   onDelete: (id: string) => void;
+  onEdit?: (block: BlockStatus) => void;
+  onStatusUpdate?: (status: BlockStatus) => void;
+  onMetaUpdate?: (id: string, meta: BlockMeta) => void;
+  onToggleAutoStart?: (id: string, autoStart: boolean) => void;
+  onNotify?: (message: string, type?: 'info' | 'success' | 'warning' | 'error') => void;
+  autoCheckOnLoad?: boolean;
+  cardRef?: (el: HTMLElement | null) => void;
+  isDragging?: boolean;
+  isDragOver?: boolean;
+  isFloatingClone?: boolean;
+  onMouseDown?: (e: React.MouseEvent<HTMLElement>) => void;
 }
 
-export default function BlockCard({ block, onRun, onStop, onInspect, onDelete }: Props) {
+interface BannerState {
+  type: 'warning' | 'error';
+  message: string;
+}
+
+function normalizeName(name: string): string {
+  return name.toLowerCase().replace(/^stop-|^start-|service|stack|docker|app/g, '').trim();
+}
+
+function findMatchingStopFn(svcName: string, stopFuncs: string[]): string | null {
+  const lowerExact = `stop-${svcName}`.toLowerCase();
+  const exact = stopFuncs.find((f) => f.toLowerCase() === lowerExact);
+  if (exact) return exact;
+
+  const targetNorm = normalizeName(svcName);
+  if (!targetNorm) return null;
+  return (
+    stopFuncs.find((f) => {
+      const fnNorm = normalizeName(f);
+      return fnNorm && (fnNorm === targetNorm || fnNorm.includes(targetNorm) || targetNorm.includes(fnNorm));
+    }) ?? null
+  );
+}
+
+function parseServiceStatus(output?: string | null): Record<string, string> {
+  if (!output) return {};
+  const trimmed = output.trim();
+  if (trimmed.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const statuses: Record<string, string> = {};
+        for (const [key, val] of Object.entries(parsed)) {
+          if (typeof val === 'number') {
+            statuses[key] = val === 1 ? 'Running' : 'Stopped';
+          } else if (typeof val === 'boolean') {
+            statuses[key] = val ? 'Running' : 'Stopped';
+          } else if (val != null) {
+            statuses[key] = String(val).trim();
+          }
+        }
+        return statuses;
+      }
+    } catch {
+      // Fall back to line-by-line parsing if output is not valid JSON
+    }
+  }
+  const statuses: Record<string, string> = {};
+  const lines = output.split('\n').map((l) => l.trim()).filter(Boolean);
+  for (const line of lines) {
+    const match = line.match(/^([^:]+):\s*(.+)$/);
+    if (match) {
+      const key = match[1].trim().replace(/^["']|["']$/g, '');
+      const val = match[2].trim().replace(/,$/, '').replace(/^["']|["']$/g, '');
+      statuses[key] = val;
+    }
+  }
+  return statuses;
+}
+
+function isRunningText(status: string): boolean {
+  return ['running', 'active', 'online', 'up', 'ready'].includes(status.toLowerCase());
+}
+
+function resolveServiceStatus(svc: string, statusMap: Record<string, string>): string {
+  const parsedKey = Object.keys(statusMap).find((k) => {
+    const lk = k.toLowerCase();
+    const ls = svc.toLowerCase();
+    const nlk = normalizeName(k);
+    const nls = normalizeName(svc);
+    return lk === ls || lk.includes(ls) || ls.includes(lk) || (nlk && nls && (nlk.includes(nls) || nls.includes(nlk)));
+  });
+  return parsedKey ? statusMap[parsedKey] : 'Stopped';
+}
+
+type SmartCheckTarget =
+  | { kind: 'all-running' }
+  | { kind: 'all-stopped' }
+  | { kind: 'svc-running'; svc: string }
+  | { kind: 'svc-stopped'; svc: string };
+
+export default function BlockCard({
+  block,
+  onInspect,
+  onDelete,
+  onEdit,
+  onStatusUpdate,
+  onMetaUpdate,
+  onToggleAutoStart,
+  onNotify,
+  autoCheckOnLoad = true,
+  cardRef,
+  isDragging = false,
+  isDragOver = false,
+  isFloatingClone = false,
+  onMouseDown,
+}: Props) {
   const [checking, setChecking] = useState(false);
+  const [checkSpinKey, setCheckSpinKey] = useState(0);
   const [running, setRunning] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [stopDropdownOpen, setStopDropdownOpen] = useState(false);
+  const [menuPos, setMenuPos] = useState<{ top: number; left: number }>({ top: 0, left: 0 });
   const [stopFunctions, setStopFunctions] = useState<string[]>([]);
-  const [stopFunctionsLoaded, setStopFunctionsLoaded] = useState(false);
   const [startFunctions, setStartFunctions] = useState<string[]>([]);
-  const [startFunctionsLoaded, setStartFunctionsLoaded] = useState(false);
-  const [noStartFunctions, setNoStartFunctions] = useState(false);
-  const [noStopFunctions, setNoStopFunctions] = useState(false);
-  const [localBlock, setLocalBlock] = useState(block);
-  const [error, setError] = useState<string | null>(null);
+  const [functionsLoaded, setFunctionsLoaded] = useState(false);
+  const [localBlock, setLocalBlock] = useState<BlockStatus>(block);
+  const [banner, setBanner] = useState<BannerState | null>(null);
   const [startingService, setStartingService] = useState<string | null>(null);
   const [stoppingService, setStoppingService] = useState<string | null>(null);
 
-  // Keep localBlock in sync with the parent block prop (e.g. after edit saves update the name/path
-  // or after status check). Always update check_output if present.
+  const caretRef = useRef<HTMLButtonElement>(null);
+  const dropdownRef = useRef<HTMLDivElement>(null);
+  const lastCheckedAtRef = useRef<number>(0);
+  const checkingRef = useRef<boolean>(false);
+  const smartCheckTimerRef = useRef<number | null>(null);
+  const smartCheckRunIdRef = useRef<number>(0);
+  const mountedRef = useRef<boolean>(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      smartCheckRunIdRef.current += 1;
+      if (smartCheckTimerRef.current !== null) {
+        window.clearTimeout(smartCheckTimerRef.current);
+        smartCheckTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  // Keep localBlock in sync with parent prop while preserving check_output
   useEffect(() => {
     setLocalBlock((prev) => ({
       ...block,
@@ -35,324 +160,796 @@ export default function BlockCard({ block, onRun, onStop, onInspect, onDelete }:
     }));
   }, [block]);
 
-  const loadStopFunctions = async () => {
-    if (!block.script_path || stopFunctionsLoaded) return;
-    try {
-      const funcs = await api.detectStopFunctions(block.script_path);
-      setStopFunctions(funcs);
-      setNoStopFunctions(funcs.length === 0);
-    } catch (e) {
-      console.error('Failed to detect stop functions', e);
-      setNoStopFunctions(true);
-    } finally {
-      setStopFunctionsLoaded(true);
-    }
-  };
+  const isCommandBlock = localBlock.kind === 'command';
 
-  const loadStartFunctions = async () => {
-    if (!block.script_path || startFunctionsLoaded) return;
-    try {
-      const funcs = await api.detectStartFunctions(block.script_path);
-      setStartFunctions(funcs);
-      setNoStartFunctions(funcs.length === 0);
-    } catch (e) {
-      console.error('Failed to detect start functions', e);
-      setNoStartFunctions(true);
-    } finally {
-      setStartFunctionsLoaded(true);
+  const loadFunctions = useCallback(async (scriptPath: string): Promise<{ starts: string[]; stops: string[]; missingError: string | null }> => {
+    if (isCommandBlock) {
+      setStartFunctions([]);
+      setStopFunctions([]);
+      setFunctionsLoaded(true);
+      return { starts: [], stops: [], missingError: null };
     }
-  };
+    if (!scriptPath) {
+      setStartFunctions([]);
+      setStopFunctions([]);
+      setFunctionsLoaded(true);
+      return { starts: [], stops: [], missingError: 'Script path is empty.' };
+    }
+    try {
+      let missingError: string | null = null;
+      const [startsRaw, stopsRaw] = await Promise.all([
+        api.detectStartFunctions(scriptPath).catch((err) => {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (msg.toLowerCase().includes('not found on disk')) {
+            missingError = msg;
+          }
+          return [] as string[];
+        }),
+        api.detectStopFunctions(scriptPath).catch(() => [] as string[]),
+      ]);
+      const starts = Array.isArray(startsRaw) ? startsRaw : [];
+      const stops = Array.isArray(stopsRaw) ? stopsRaw : [];
+      setStartFunctions(starts);
+      setStopFunctions(stops);
+      return { starts, stops, missingError };
+    } catch (e) {
+      console.error('Failed to detect functions', e);
+      setStartFunctions([]);
+      setStopFunctions([]);
+      return { starts: [], stops: [], missingError: null };
+    } finally {
+      setFunctionsLoaded(true);
+    }
+  }, []);
+
+  const handleCheck = useCallback(
+    async (silent = false): Promise<{ result: BlockStatus; starts: string[] } | null> => {
+      checkingRef.current = true;
+      setChecking(true);
+      if (!silent) {
+        setCheckSpinKey((k) => k + 1);
+      }
+      try {
+        const [result, { starts, stops, missingError }] = await Promise.all([
+          api.checkBlock(block.id),
+          loadFunctions(block.script_path),
+        ]);
+        if (!mountedRef.current) return null;
+        lastCheckedAtRef.current = Date.now();
+        setLocalBlock(result);
+        onStatusUpdate?.(result);
+        if (result.kind === 'command') {
+          setBanner(null);
+          if (!silent) {
+            const cmdRun = result.status === 'Active' || result.status === 'Running';
+            onNotify?.(`${result.name}: ${cmdRun ? 'Running' : 'Stopped'}`, cmdRun ? 'success' : 'info');
+          }
+        } else if (result.script_exists === false || missingError) {
+          setBanner({
+            type: 'error',
+            message: missingError ?? `Script file not found on disk: "${block.script_path}". Click Edit to update the path.`,
+          });
+        } else if (result.check_output && result.check_output.toLowerCase().startsWith('error:')) {
+          setBanner({ type: 'error', message: result.check_output });
+        } else if (!silent) {
+          const parsed = parseServiceStatus(result.check_output);
+          const runCount = starts.filter((svc) => isRunningText(resolveServiceStatus(svc, parsed))).length;
+          if (starts.length === 0) {
+            setBanner({ type: 'warning', message: 'Check complete: No Start- functions detected in script.' });
+          } else {
+            const missingStops = starts.filter((svc) => !findMatchingStopFn(svc, stops));
+            if (missingStops.length > 0) {
+              setBanner({
+                type: 'warning',
+                message: `Check OK (${runCount}/${starts.length} running). Missing Stop- for: ${missingStops.join(', ')}.`,
+              });
+            } else {
+              setBanner(null);
+              onNotify?.(
+                `${result.name}: ${runCount}/${starts.length} services running`,
+                runCount > 0 ? 'success' : 'info',
+              );
+            }
+          }
+        }
+        return { result, starts };
+      } catch (e) {
+        console.error('Check failed', e);
+        if (!silent && mountedRef.current) {
+          setBanner({ type: 'error', message: `Check failed: ${e instanceof Error ? e.message : String(e)}` });
+        }
+        return null;
+      } finally {
+        checkingRef.current = false;
+        if (mountedRef.current) {
+          setChecking(false);
+        }
+      }
+    },
+    [block.id, block.script_path, loadFunctions, onNotify, onStatusUpdate],
+  );
+
+  const scheduleSmartCheck = useCallback(
+    (target: SmartCheckTarget) => {
+      if (smartCheckTimerRef.current !== null) {
+        window.clearTimeout(smartCheckTimerRef.current);
+        smartCheckTimerRef.current = null;
+      }
+      const runId = ++smartCheckRunIdRef.current;
+      const delays = [1500, 2000, 2500];
+
+      const step = (attempt: number) => {
+        if (!mountedRef.current || smartCheckRunIdRef.current !== runId || attempt >= delays.length) {
+          return;
+        }
+        smartCheckTimerRef.current = window.setTimeout(async () => {
+          if (!mountedRef.current || smartCheckRunIdRef.current !== runId) return;
+          const checkRes = await handleCheck(true);
+          if (!mountedRef.current || smartCheckRunIdRef.current !== runId) return;
+
+          if (checkRes) {
+            const { result, starts } = checkRes;
+            const parsed = parseServiceStatus(result.check_output);
+            let satisfied = false;
+            if (target.kind === 'all-running') {
+              satisfied =
+                starts.length > 0
+                  ? starts.every((s) => isRunningText(resolveServiceStatus(s, parsed)))
+                  : result.status === 'Active' || result.status === 'Running';
+            } else if (target.kind === 'all-stopped') {
+              satisfied =
+                starts.length > 0
+                  ? starts.every((s) => !isRunningText(resolveServiceStatus(s, parsed)))
+                  : result.status === 'Inactive' || result.status === 'Stopped';
+            } else if (target.kind === 'svc-running') {
+              satisfied = isRunningText(resolveServiceStatus(target.svc, parsed));
+            } else if (target.kind === 'svc-stopped') {
+              satisfied = !isRunningText(resolveServiceStatus(target.svc, parsed));
+            }
+            if (satisfied) return;
+          }
+
+          step(attempt + 1);
+        }, delays[attempt]);
+      };
+
+      step(0);
+    },
+    [handleCheck],
+  );
+
+  // Detect functions and optionally check status when script_path changes
+  useEffect(() => {
+    setFunctionsLoaded(false);
+    if (!isCommandBlock && block.script_exists === false) {
+      setBanner({
+        type: 'error',
+        message: `Script file not found on disk: "${block.script_path}". Click Edit to update the path.`,
+      });
+    } else {
+      setBanner(null);
+    }
+    loadFunctions(block.script_path);
+    if (autoCheckOnLoad && !isFloatingClone) {
+      api
+        .checkBlock(block.id)
+        .then((result) => {
+          if (!mountedRef.current) return;
+          lastCheckedAtRef.current = Date.now();
+          setLocalBlock(result);
+          onStatusUpdate?.(result);
+          if (result.kind !== 'command' && result.script_exists === false) {
+            setBanner({
+              type: 'error',
+              message: `Script file not found on disk: "${result.script_path}". Click Edit to update the path.`,
+            });
+          }
+        })
+        .catch((e) => console.error('Initial check failed', e));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [block.id, block.script_path, block.kind]);
+
+  // Check status when user switches back to the AutoRun window (rate-limited to 15s)
+  useEffect(() => {
+    if (isFloatingClone) return;
+    const FOCUS_COOLDOWN_MS = 15000;
+
+    const triggerFocusCheck = () => {
+      if (checkingRef.current) return;
+      if (Date.now() - lastCheckedAtRef.current < FOCUS_COOLDOWN_MS) return;
+      lastCheckedAtRef.current = Date.now();
+      api
+        .checkBlock(block.id)
+        .then((result) => {
+          if (!mountedRef.current) return;
+          lastCheckedAtRef.current = Date.now();
+          setLocalBlock(result);
+          onStatusUpdate?.(result);
+        })
+        .catch((e) => console.error('Focus check failed', e));
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        triggerFocusCheck();
+      }
+    };
+
+    window.addEventListener('focus', triggerFocusCheck);
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.removeEventListener('focus', triggerFocusCheck);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [block.id, isFloatingClone, onStatusUpdate]);
+
+  // Compute service statuses from check_output
+  const serviceStatusMap = parseServiceStatus(localBlock.check_output);
+
+  const getServiceStatus = (svc: string): string => resolveServiceStatus(svc, serviceStatusMap);
+
+  const commandIsRunning =
+    isCommandBlock && (localBlock.status === 'Active' || localBlock.status === 'Running');
+  const runningCount = isCommandBlock
+    ? commandIsRunning
+      ? 1
+      : 0
+    : startFunctions.filter((svc) => isRunningText(getServiceStatus(svc))).length;
+  const stoppedCount = isCommandBlock ? (commandIsRunning ? 0 : 1) : startFunctions.length - runningCount;
+  const anyRunning =
+    runningCount > 0 ||
+    localBlock.status === 'Running' ||
+    localBlock.status === 'Active' ||
+    localBlock.status === 'SemiActive';
+
+  const isScriptMissing = !isCommandBlock && localBlock.script_exists === false;
+  const derivedStatus: 'ACTIVE' | 'SEMIACTIVE' | 'INACTIVE' | 'FAILED' = (() => {
+    if (isScriptMissing || localBlock.status === 'Failed') return 'FAILED';
+    if (isCommandBlock) {
+      return commandIsRunning ? 'ACTIVE' : 'INACTIVE';
+    }
+    if (startFunctions.length > 0) {
+      if (runningCount === startFunctions.length) return 'ACTIVE';
+      if (runningCount > 0) return 'SEMIACTIVE';
+      return 'INACTIVE';
+    }
+    if (localBlock.status === 'Active' || localBlock.status === 'Running') return 'ACTIVE';
+    if (localBlock.status === 'SemiActive' || localBlock.status === 'Starting') return 'SEMIACTIVE';
+    return 'INACTIVE';
+  })();
+
+  const statusClass = derivedStatus.toLowerCase();
+
+  // Report live summary metrics up to Dashboard/Topbar
+  useEffect(() => {
+    if (!functionsLoaded || isFloatingClone) return;
+    onMetaUpdate?.(block.id, {
+      runningCount,
+      stoppedCount,
+      serviceCount: isCommandBlock ? 1 : startFunctions.length,
+      hasWarning: isScriptMissing || (!isCommandBlock && startFunctions.length === 0) || banner?.type === 'error' || derivedStatus === 'FAILED',
+      serviceNames: isCommandBlock ? [localBlock.command ?? 'Command'] : startFunctions,
+    });
+  }, [block.id, banner?.type, derivedStatus, functionsLoaded, isCommandBlock, isFloatingClone, isScriptMissing, localBlock.command, onMetaUpdate, runningCount, startFunctions, stoppedCount]);
+
+  // Reposition floating stop dropdown so it never clips inside overflow:hidden card
+  const positionDropdown = useCallback(() => {
+    const anchor = caretRef.current;
+    if (!anchor) return;
+    const rect = anchor.getBoundingClientRect();
+    const menuWidth = 200;
+    const estHeight = Math.min(240, 56 + Math.max(1, stopFunctions.length) * 34);
+    let top = rect.bottom + 6;
+    if (top + estHeight > window.innerHeight - 10) {
+      top = Math.max(10, rect.top - estHeight - 6);
+    }
+    let left = rect.right - menuWidth;
+    if (left < 10) left = 10;
+    if (left + menuWidth > window.innerWidth - 10) {
+      left = window.innerWidth - menuWidth - 10;
+    }
+    setMenuPos({ top, left });
+  }, [stopFunctions.length]);
 
   useEffect(() => {
-    loadStopFunctions();
-    loadStartFunctions();
-    handleCheck();
-  }, [block.script_path]);
-
-  const handleCheck = async () => {
-    setChecking(true);
-    try {
-      const result = await api.checkBlock(block.id);
-      setLocalBlock(result);
-      setStopFunctionsLoaded(false);
-      setStopFunctions([]);
-      await loadStopFunctions();
-    } catch (e) {
-      console.error('Check failed', e);
-    } finally {
-      setChecking(false);
-    }
-  };
+    if (!stopDropdownOpen) return;
+    positionDropdown();
+    const close = () => setStopDropdownOpen(false);
+    const handleOutside = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (
+        dropdownRef.current &&
+        !dropdownRef.current.contains(target) &&
+        caretRef.current &&
+        !caretRef.current.contains(target)
+      ) {
+        close();
+      }
+    };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') close();
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleKey);
+    window.addEventListener('resize', close);
+    window.addEventListener('scroll', close, true);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleKey);
+      window.removeEventListener('resize', close);
+      window.removeEventListener('scroll', close, true);
+    };
+  }, [positionDropdown, stopDropdownOpen]);
 
   const handleRunLocal = async () => {
-    setError(null);
+    setStopDropdownOpen(false);
+    if (!isCommandBlock && startFunctions.length === 0) {
+      setBanner({
+        type: 'warning',
+        message: 'Cannot run block: No Start-* functions were found in this .ps1 script.',
+      });
+      return;
+    }
+    setBanner(null);
     setRunning(true);
     try {
       await api.runBlock(block.id);
-      setTimeout(handleCheck, 2000);
+      onNotify?.(`Started ${localBlock.name}`, 'success');
+      scheduleSmartCheck({ kind: 'all-running' });
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
-      setError(`Run failed: ${msg}`);
+      setBanner({ type: 'error', message: `Run failed: ${msg}` });
     } finally {
       setRunning(false);
     }
   };
 
+  const handleStopAll = async () => {
+    setStopDropdownOpen(false);
+    if (!isCommandBlock && startFunctions.length === 0 && stopFunctions.length === 0) {
+      setBanner({ type: 'warning', message: 'No services available to stop.' });
+      return;
+    }
+    setBanner(null);
+    setStopping(true);
+    try {
+      await api.stopBlock(block.id);
+      onNotify?.(`Stopped ${localBlock.name}`, 'info');
+      scheduleSmartCheck({ kind: 'all-stopped' });
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      setBanner({ type: 'error', message: `Stop all failed: ${msg}` });
+    } finally {
+      setStopping(false);
+    }
+  };
+
   const handleRunService = async (svc: string) => {
-    setError(null);
+    setBanner(null);
     setStartingService(svc);
     try {
       await api.runFunction(block.script_path, svc);
-      setTimeout(handleCheck, 2000);
+      onNotify?.(`Started ${svc}`, 'success');
+      scheduleSmartCheck({ kind: 'svc-running', svc });
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
-      setError(`Run ${svc} failed: ${msg}`);
+      setBanner({ type: 'error', message: `Start-${svc} failed: ${msg}` });
     } finally {
       setStartingService(null);
     }
   };
 
   const handleStopService = async (svc: string) => {
-    setError(null);
+    const matchedStopFn = findMatchingStopFn(svc, stopFunctions);
+    if (!matchedStopFn) {
+      setBanner({
+        type: 'warning',
+        message: `Stop-${svc} is missing in the script. Unable to stop automatically.`,
+      });
+      return;
+    }
+    setBanner(null);
     setStoppingService(svc);
     try {
-      await api.stopFunction(block.script_path, svc);
-      setTimeout(handleCheck, 2000);
+      await api.stopFunction(block.script_path, matchedStopFn);
+      onNotify?.(`Stopped ${svc}`, 'info');
+      scheduleSmartCheck({ kind: 'svc-stopped', svc });
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
-      setError(`Stop ${svc} failed: ${msg}`);
+      setBanner({ type: 'error', message: `${matchedStopFn} failed: ${msg}` });
     } finally {
       setStoppingService(null);
     }
   };
 
-  const handleStopAll = async () => {
-    setError(null);
-    setStopping(true);
+  const handleStopFunction = async (fnName: string) => {
     setStopDropdownOpen(false);
+    setBanner(null);
+    setStopping(true);
     try {
-      await api.stopBlock(block.id);
-      setTimeout(handleCheck, 2000);
+      await api.stopFunction(block.script_path, fnName);
+      onNotify?.(`Invoked ${fnName}`, 'info');
+      const matchedSvc = startFunctions.find((s) => findMatchingStopFn(s, [fnName]) === fnName);
+      scheduleSmartCheck(matchedSvc ? { kind: 'svc-stopped', svc: matchedSvc } : { kind: 'all-stopped' });
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
-      setError(`Stop all failed: ${msg}`);
+      setBanner({ type: 'error', message: `${fnName} failed: ${msg}` });
     } finally {
       setStopping(false);
     }
   };
 
-  const handleStopFunction = async (name: string) => {
-    setStopping(true);
-    setStopDropdownOpen(false);
-    try {
-      await api.stopFunction(block.script_path, name);
-      setTimeout(handleCheck, 2000);
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      setError(`Stop ${name} failed: ${msg}`);
-    } finally {
-      setStopping(false);
-    }
-  };
-
-  const toggleStopDropdown = () => {
-    setStopDropdownOpen(!stopDropdownOpen);
-  };
-
-  const parseServiceStatus = (output: string | null): Record<string, string> => {
-    if (!output) return {};
-    const statuses: Record<string, string> = {};
-    const lines = output.split('\n').map((l) => l.trim()).filter(Boolean);
-    for (const line of lines) {
-      const match = line.match(/^(\S+):\s*(.+)$/);
-      if (match) {
-        statuses[match[1]] = match[2];
-      }
-    }
-    return statuses;
-  };
-
-  const serviceColor = (status: string): string => {
-    const s = status.toLowerCase();
-    if (['running', 'active', 'online', 'up', 'ready'].includes(s)) return 'text-green-400';
-    if (['semi', 'partial', 'degraded', 'starting'].includes(s)) return 'text-orange-400';
-    if (['failed', 'error'].includes(s)) return 'text-red-400';
-    return 'text-slate-400';
-  };
-
-  const statusColor = (status: string): string => {
-    const s = status.toLowerCase();
-    if (['active', 'running', 'online', 'up', 'ready'].includes(s)) return 'bg-green-500';
-    if (['semi', 'partial', 'degraded', 'starting'].includes(s)) return 'bg-orange-500';
-    if (['failed', 'error'].includes(s)) return 'bg-red-500';
-    return 'bg-slate-500';
-  };
-
-  const serviceStatus = parseServiceStatus(localBlock.check_output);
-
-  const dropdownRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const handleClickOutside = (event: MouseEvent) => {
-      if (dropdownRef.current && !dropdownRef.current.contains(event.target as Node)) {
-        setStopDropdownOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, []);
+  const hasServices = isCommandBlock || startFunctions.length > 0;
+  const menuItems = isCommandBlock
+    ? []
+    : stopFunctions.length > 0
+      ? stopFunctions
+      : startFunctions.map((s) => `Stop-${s}`);
 
   return (
-    <div className="premium-card group">
-      {error && (
-        <div className="mb-3 p-3 rounded bg-red-900/50 border border-red-500/30 text-red-400 text-sm">
-          {error}
+    <article
+      ref={cardRef}
+      className={`block-card${isDragging ? ' is-dragging' : ''}${isDragOver ? ' is-drag-over' : ''}`}
+      onMouseDown={onMouseDown}
+      data-block-id={block.id}
+    >
+      <span className="dragging-badge">DRAGGING</span>
+
+      {/* Pinned Card Header */}
+      <div className="card-header">
+        <div className="card-title-group">
+          <span className="drag-handle" title="Drag to reorder">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
+              <circle cx="9" cy="6" r="1.7" />
+              <circle cx="15" cy="6" r="1.7" />
+              <circle cx="9" cy="12" r="1.7" />
+              <circle cx="15" cy="12" r="1.7" />
+              <circle cx="9" cy="18" r="1.7" />
+              <circle cx="15" cy="18" r="1.7" />
+            </svg>
+          </span>
           <button
-            onClick={() => setError(null)}
-            className="ml-2 text-xs hover:text-white"
-            aria-label="Dismiss error"
+            type="button"
+            className="card-title-btn"
+            onClick={() => onInspect(localBlock)}
+            title="Open script details & live logs"
           >
-            ✕
+            <span className="card-title-text">{localBlock.name}</span>
+            <svg
+              className="card-title-chevron"
+              width="12"
+              height="12"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.3"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <polyline points="9 18 15 12 9 6" />
+            </svg>
           </button>
-        </div>
-      )}
-      <div className="flex items-center justify-between mb-3">
-        <div className="flex items-center gap-2">
-          <h3 className="font-semibold text-slate-100">{localBlock.name}</h3>
+          {onEdit && (
+            /* From Uiverse.io by aaronross1 - https://uiverse.io/aaronross1/kind-bobcat-81 | MIT License, Copyright (c) aaronross1 */
+            <button
+              type="button"
+              className="uiverse-edit-btn"
+              onClick={(e) => {
+                e.stopPropagation();
+                onEdit(localBlock);
+              }}
+              title="Edit block"
+              aria-label={`Edit ${localBlock.name}`}
+            >
+              <svg className="uiverse-edit-svgIcon" viewBox="0 0 512 512" aria-hidden="true">
+                <path d="M410.3 231l11.3-11.3-33.9-33.9-62.1-62.1L291.7 89.8l-11.3 11.3-22.6 22.6L58.6 322.9c-10.4 10.4-18 23.3-22.2 37.4L1 480.7c-2.5 8.4-.2 17.5 6.1 23.7s15.3 8.5 23.7 6.1l120.3-35.4c14.1-4.2 27-11.8 37.4-22.2L387.7 253.7 410.3 231zM160 399.4l-9.1 22.7c-4 3.1-8.5 5.4-13.3 6.9L59.4 452l23-78.1c1.4-4.9 3.8-9.4 6.9-13.3l22.7-9.1v32c0 8.8 7.2 16 16 16h32zM362.7 18.7L348.3 33.2 325.7 55.8 314.3 67.1l33.9 33.9 62.1 62.1 33.9 33.9 11.3-11.3 22.6-22.6 14.5-14.5c25-25 25-65.5 0-90.5L453.3 18.7c-25-25-65.5-25-90.5 0zm-47.4 168l-144 144c-6.2 6.2-16.4 6.2-22.6 0s-6.2-16.4 0-22.6l144-144c6.2-6.2 16.4-6.2 22.6 0s6.2 16.4 0 22.6z" />
+              </svg>
+            </button>
+          )}
+          {/* From Uiverse.io by aaronross1 - https://uiverse.io/aaronross1/swift-seahorse-12 | MIT License, Copyright (c) aaronross1 */}
           <button
-            onClick={(e) => {
-              e.stopPropagation();
-              onInspect(localBlock);
-            }}
-            className="p-1 text-slate-400 hover:text-blue-400 hover:bg-slate-800 rounded transition-colors"
-            title="Inspect block"
-          >
-            ✎
-          </button>
-          <button
+            type="button"
+            className="uiverse-delete-btn"
             onClick={(e) => {
               e.stopPropagation();
               onDelete(localBlock.id);
             }}
-            className="p-1 text-red-500 hover:text-red-400 hover:bg-red-900/30 rounded transition-colors"
-            title="Delete block"
+            title="Remove block"
+            aria-label={`Remove ${localBlock.name}`}
           >
-            ✕
+            <svg className="uiverse-delete-svgIcon" viewBox="0 0 448 512" aria-hidden="true">
+              <path d="M135.2 17.7L128 32H32C14.3 32 0 46.3 0 64S14.3 96 32 96H416c17.7 0 32-14.3 32-32s-14.3-32-32-32H320l-7.2-14.3C307.4 6.8 296.3 0 284.2 0H163.8c-12.1 0-23.2 6.8-28.6 17.7zM416 128H32L53.2 467c1.6 25.3 22.6 45 47.9 45H346.9c25.3 0 46.3-19.7 47.9-45L416 128z" />
+            </svg>
           </button>
         </div>
-        <div className="flex items-center gap-2">
-          <span className={`w-2 h-2 rounded-full ${statusColor(localBlock.status)}`} />
-          <span className="text-[10px] font-semibold tracking-wide uppercase text-slate-400">{localBlock.status}</span>
-        </div>
+        <span className={`status-pill ${statusClass}`}>
+          <span className="dot" />
+          {derivedStatus}
+        </span>
       </div>
-      <div className="flex-1 flex flex-col min-h-0">
-        <div className="space-y-2 mb-3 min-h-[136px] max-h-[136px] overflow-y-auto pr-2">
-        {startFunctions.length === 0 ? (
-          <div className="text-xs text-slate-500 p-2 rounded bg-slate-950/50 border border-slate-800/50">
-            No Start functions found in script
+
+      {/* Optional Inline Banner */}
+      {banner && (
+        <div className={`inline-banner ${banner.type}`}>
+          <svg
+            width="14"
+            height="14"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            style={{ flexShrink: 0, marginTop: '1px' }}
+          >
+            <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
+            <line x1="12" y1="9" x2="12" y2="13" />
+            <line x1="12" y1="17" x2="12.01" y2="17" />
+          </svg>
+          <div className="inline-banner-text">{banner.message}</div>
+          <button
+            type="button"
+            className="inline-banner-close"
+            onClick={() => setBanner(null)}
+            aria-label="Dismiss"
+          >
+            &times;
+          </button>
+        </div>
+      )}
+
+      {/* Scrollable Middle Service List */}
+      <div className="services-list">
+        {isCommandBlock ? (
+          <div className="service-row">
+            <div className="service-left">
+              <span className={`svc-dot ${commandIsRunning ? 'running' : 'stopped'}`} />
+              <span className="svc-name mono" title={localBlock.command ?? ''}>
+                {localBlock.command || 'Command'}
+              </span>
+            </div>
+            <div className="service-right">
+              <label className="svc-switch" title={`${commandIsRunning ? 'Stop' : 'Run'} ${localBlock.name}`}>
+                <input
+                  type="checkbox"
+                  checked={commandIsRunning}
+                  disabled={running || stopping}
+                  onChange={() => {
+                    if (commandIsRunning) handleStopAll();
+                    else handleRunLocal();
+                  }}
+                  aria-label={`Toggle ${localBlock.name}`}
+                />
+                <span className="svc-slider">
+                  <span className="svc-title">{commandIsRunning ? 'Stop' : 'Run'}</span>
+                  <span className="svc-ball">
+                    <span className="svc-icon">
+                      {commandIsRunning ? (
+                        <svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                          <rect x="6" y="6" width="12" height="12" rx="2" />
+                        </svg>
+                      ) : (
+                        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinejoin="round" aria-hidden="true">
+                          <path d="M8 18V6l8 6-8 6Z" />
+                        </svg>
+                      )}
+                    </span>
+                  </span>
+                </span>
+              </label>
+              <span className={`svc-state-label ${commandIsRunning ? 'running' : 'stopped'}`}>
+                {commandIsRunning ? 'Running' : 'Stopped'}
+              </span>
+            </div>
+          </div>
+        ) : !hasServices ? (
+          <div className={`service-empty${isScriptMissing ? ' error' : ''}`}>
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" style={{ flexShrink: 0 }}>
+              <circle cx="12" cy="12" r="10" />
+              <line x1="12" y1="8" x2="12" y2="12" />
+              <line x1="12" y1="16" x2="12.01" y2="16" />
+            </svg>
+            <span>
+              {isScriptMissing
+                ? 'Script file missing on disk — click Edit to fix path'
+                : functionsLoaded
+                  ? 'No Start functions found in script'
+                  : 'Scanning script functions…'}
+            </span>
           </div>
         ) : (
-          <>
-            {startFunctions.map((svc) => {
-              const normalizeName = (name: string) =>
-                name.toLowerCase().replace(/service|stack|docker|app/g, '').trim();
-              const parsedKey = Object.keys(serviceStatus).find((k) => {
-                const lk = k.toLowerCase();
-                const ls = svc.toLowerCase();
-                const nlk = normalizeName(k);
-                const nls = normalizeName(svc);
-                return lk === ls || lk.includes(ls) || ls.includes(lk) || (nlk && nls && (nlk.includes(nls) || nls.includes(nlk)));
-              });
-              const svcStatus = parsedKey ? serviceStatus[parsedKey] : 'Stopped';
-              const isServiceRunning = ['running', 'active', 'online', 'up', 'ready'].includes(svcStatus.toLowerCase());
-              return (
-                <div key={svc} className="flex items-center justify-between text-xs px-2 py-1.5 rounded bg-slate-950/50 border border-slate-800">
-                  <span className="text-slate-400">{svc}</span>
-                  <div className="flex items-center gap-1">
-                    {isServiceRunning ? (
-                      <button
-                        onClick={() => handleStopService(svc)}
-                        disabled={stoppingService === svc}
-                        className={`px-2 py-0.5 text-[10px] rounded border border-red-600 ${stoppingService === svc ? 'bg-red-900/50 text-red-400 disabled:opacity-50' : 'bg-red-600 text-white hover:bg-red-500 active:bg-red-700'} transition-colors`}
-                      >
-                        {stoppingService === svc ? '…' : 'Stop'}
-                      </button>
-                    ) : (
-                      <button
-                        onClick={() => handleRunService(svc)}
-                        disabled={startingService === svc || isServiceRunning || running}
-                        className={`px-2 py-0.5 text-[10px] rounded border border-blue-600 ${startingService === svc || isServiceRunning || running ? 'bg-slate-800 text-slate-500 disabled:opacity-50' : 'bg-blue-600 text-white hover:bg-blue-500 active:bg-blue-700'} transition-colors`}
-                      >
-                        {startingService === svc ? '…' : 'Run'}
-                      </button>
-                    )}
-                    <span className={`font-mono ${serviceColor(svcStatus)}`}>{svcStatus}</span>
-                  </div>
+          startFunctions.map((svc) => {
+            const svcStatusText = getServiceStatus(svc);
+            const isRun = isRunningText(svcStatusText);
+            const hasStopFn = findMatchingStopFn(svc, stopFunctions) !== null;
+            const isBusy = startingService === svc || stoppingService === svc || running || stopping;
+            const displayState = isRun ? 'Running' : svcStatusText === 'Stopped' ? 'Stopped' : svcStatusText;
+
+            return (
+              <div key={svc} className="service-row">
+                <div className="service-left">
+                  <span className={`svc-dot ${isRun ? 'running' : 'stopped'}`} />
+                  <span className="svc-name" title={svc}>{svc}</span>
+                  {functionsLoaded && !hasStopFn && (
+                    <span className="svc-warn-tag" title={`Missing Stop-${svc} function`}>
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                        <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
+                        <line x1="12" y1="9" x2="12" y2="13" />
+                        <line x1="12" y1="17" x2="12.01" y2="17" />
+                      </svg>
+                    </span>
+                  )}
                 </div>
-              );
-            })}
-          </>
+                <div className="service-right">
+                  <label className="svc-switch" title={`${isRun ? 'Stop' : 'Run'} ${svc}`}>
+                    <input
+                      type="checkbox"
+                      checked={isRun}
+                      disabled={isBusy}
+                      onChange={() => {
+                        if (isRun) handleStopService(svc);
+                        else handleRunService(svc);
+                      }}
+                      aria-label={`Toggle ${svc}`}
+                    />
+                    <span className="svc-slider">
+                      <span className="svc-title">{isRun ? 'Stop' : 'Run'}</span>
+                      <span className="svc-ball">
+                        <span className="svc-icon">
+                          {isRun ? (
+                            <svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                              <rect x="6" y="6" width="12" height="12" rx="2" />
+                            </svg>
+                          ) : (
+                            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinejoin="round" aria-hidden="true">
+                              <path d="M8 18V6l8 6-8 6Z" />
+                            </svg>
+                          )}
+                        </span>
+                      </span>
+                    </span>
+                  </label>
+                  <span className={`svc-state-label ${isRun ? 'running' : 'stopped'}`}>{displayState}</span>
+                </div>
+              </div>
+            );
+          })
         )}
       </div>
-      </div>
-      <div className="flex flex-wrap gap-2">
+
+      {/* Pinned Footer Action Bar */}
+      <div className="card-footer">
         <button
-          className="flex-1 min-w-[72px] px-3 py-1.5 bg-blue-600 text-white text-xs rounded hover:bg-blue-500 disabled:opacity-50 disabled:hover:bg-blue-600 shadow-[0_0_10px_rgba(59,130,246,0.3)] transition-colors"
+          type="button"
+          className="btn btn-primary"
           onClick={handleRunLocal}
-          disabled={running || localBlock.status === 'Running' || localBlock.status === 'Active'}
+          disabled={running || isScriptMissing}
+          title={
+            isScriptMissing
+              ? 'Script file not found on disk'
+              : !hasServices
+                ? 'No Start functions found'
+                : 'Run all start functions'
+          }
         >
-          {running ? 'Starting…' : 'Run'}
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinejoin="round">
+            <polygon points="6 4 20 12 6 20 6 4" />
+          </svg>
+          <span>{running ? 'Starting…' : 'Run'}</span>
         </button>
 
-        <div className="relative flex-1 min-w-[72px] group flex items-center">
+        <div className="split-wrap">
           <button
+            type="button"
+            className="btn split-main"
             onClick={handleStopAll}
-            disabled={stopping || localBlock.status === 'Stopped' || localBlock.status === 'Inactive'}
-            className={`flex-1 min-w-[72px] px-3 py-1.5 border border-slate-600 text-slate-300 text-xs rounded hover:bg-slate-800 disabled:opacity-50 disabled:hover:bg-transparent flex items-center justify-center gap-1 relative pr-3 transition-colors`}
+            disabled={stopping || (!hasServices && stopFunctions.length === 0) || !anyRunning}
           >
-            {stopping ? 'Stopping…' : 'Stop'}
+            <span>{stopping ? 'Stopping…' : 'Stop'}</span>
           </button>
           <button
+            ref={caretRef}
+            type="button"
+            className="btn split-caret"
             onClick={(e) => {
               e.stopPropagation();
-              toggleStopDropdown();
+              setStopDropdownOpen((prev) => !prev);
             }}
-            disabled={stopping || localBlock.status === 'Stopped' || localBlock.status === 'Inactive'}
-            className={`w-8 h-9 border border-slate-600 text-slate-300 text-xs bg-slate-800 rounded-l-none hover:bg-slate-700 disabled:opacity-50 disabled:hover:bg-transparent flex items-center justify-center rounded-r transition-colors`}
+            disabled={!hasServices && stopFunctions.length === 0}
             aria-label="Stop options"
           >
-            ▼
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+              <polyline points="6 9 12 15 18 9" />
+            </svg>
           </button>
-          {stopDropdownOpen && (
-            <div ref={dropdownRef} className="absolute right-0 mt-1 w-48 bg-slate-900 border border-slate-700 rounded-lg shadow-xl z-50">
-              <button
-                onClick={handleStopAll}
-                disabled={stopping || localBlock.status === 'Stopped' || localBlock.status === 'Inactive'}
-                className="w-full text-left px-3 py-2 text-xs text-slate-300 hover:bg-slate-800 disabled:opacity-50 border-b border-slate-800"
-              >
-                Stop All
-              </button>
-              {stopFunctions.map((fn) => (
-                <button
-                  key={fn}
-                  onClick={() => handleStopFunction(fn)}
-                  disabled={stopping || localBlock.status === 'Stopped' || localBlock.status === 'Inactive'}
-                  className="w-full text-left px-3 py-2 text-xs text-slate-300 hover:bg-slate-800 disabled:opacity-50 border-t border-slate-800"
-                >
-                  {fn}
-                </button>
-              ))}
-            </div>
-          )}
         </div>
 
         <button
-          className="flex-1 min-w-[72px] px-3 py-1.5 border border-slate-600 text-slate-300 text-xs rounded hover:bg-slate-800 disabled:opacity-50 transition-colors"
-          onClick={handleCheck}
+          type="button"
+          className="btn"
+          onClick={() => handleCheck(false)}
           disabled={checking}
         >
-          {checking ? 'Checking…' : 'Check'}
+          <svg
+            key={checkSpinKey}
+            className={`check-ico${checking ? ' spin-loop' : checkSpinKey > 0 ? ' spin-once' : ''}`}
+            width="13"
+            height="13"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+          >
+            <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+            <polyline points="21 3 21 9 15 9" />
+          </svg>
+          <span>{checking ? 'Check…' : 'Check'}</span>
         </button>
       </div>
-    </div>
+
+      {/* Floating Portal Dropdown (never clipped by card overflow: hidden) */}
+      {stopDropdownOpen &&
+        createPortal(
+          <div
+            ref={dropdownRef}
+            className="floating-dropdown open"
+            role="menu"
+            aria-label="Stop options"
+            style={{ top: `${menuPos.top}px`, left: `${menuPos.left}px` }}
+          >
+            <button
+              type="button"
+              className="dropdown-item danger"
+              onClick={handleStopAll}
+              disabled={stopping}
+            >
+              Stop All
+            </button>
+            <div className="dropdown-divider" />
+            {menuItems.length > 0 ? (
+              menuItems.map((fn) => {
+                const svcMatch = startFunctions.find((s) => findMatchingStopFn(s, [fn]) === fn);
+                const dotRunning = svcMatch ? isRunningText(getServiceStatus(svcMatch)) : false;
+                const realStopFn = stopFunctions.includes(fn);
+                return (
+                  <button
+                    key={fn}
+                    type="button"
+                    className="dropdown-item"
+                    disabled={stopping}
+                    onClick={() => {
+                      if (realStopFn) {
+                        handleStopFunction(fn);
+                      } else {
+                        setStopDropdownOpen(false);
+                        setBanner({
+                          type: 'warning',
+                          message: `${fn} function is missing in ${block.script_path}.`,
+                        });
+                      }
+                    }}
+                  >
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{fn}</span>
+                    <span
+                      style={{
+                        width: '6px',
+                        height: '6px',
+                        borderRadius: '50%',
+                        background: dotRunning ? '#10b981' : '#64748b',
+                        flexShrink: 0,
+                      }}
+                    />
+                  </button>
+                );
+              })
+            ) : (
+              <div style={{ padding: '8px 10px', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+                No stop functions parsed
+              </div>
+            )}
+          </div>,
+          document.body,
+        )}
+    </article>
   );
 }

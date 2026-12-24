@@ -40,6 +40,33 @@ export const api = {
   async pickPs1File(): Promise<string> {
     return await invoke('pick_ps1_file');
   },
+  async saveSamplePs1(content: string): Promise<string> {
+    return await invoke('save_sample_ps1', { content });
+  },
+  async getBlockLogs(scriptPath: string): Promise<string[]> {
+    return await invoke('get_block_logs', { scriptPath });
+  },
+  async clearBlockLogs(scriptPath: string): Promise<void> {
+    await invoke('clear_block_logs', { scriptPath });
+  },
+  async exportBlocksJson(): Promise<string> {
+    return await invoke('export_blocks_json');
+  },
+  async importBlocksJson(): Promise<number> {
+    return await invoke('import_blocks_json');
+  },
+  async setAutoStart(id: string, autoStart: boolean): Promise<void> {
+    await invoke('set_auto_start', { id, autoStart });
+  },
+  async setMinimizeToTray(enabled: boolean): Promise<void> {
+    await invoke('set_minimize_to_tray', { enabled });
+  },
+  async getLaunchAtStartup(): Promise<boolean> {
+    return await invoke('get_launch_at_startup');
+  },
+  async setLaunchAtStartup(enabled: boolean): Promise<boolean> {
+    return await invoke('set_launch_at_startup', { enabled });
+  },
   async reorderBlocks(orderedIds: string[]): Promise<void> {
     await invoke('reorder_blocks', { orderedIds });
   },

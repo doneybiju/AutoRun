@@ -1,6 +1,8 @@
+use std::io::{BufRead, BufReader};
 use std::os::windows::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
+use crate::state::{AppState, LogBuffer};
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, STILL_ACTIVE};
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOBOBJECT_BASIC_LIMIT_INFORMATION,
@@ -38,6 +40,22 @@ impl ServiceHandle {
 unsafe impl Send for ServiceHandle {}
 unsafe impl Sync for ServiceHandle {}
 
+fn spawn_pipe_reader<R: std::io::Read + Send + 'static>(
+    reader: R,
+    buf: LogBuffer,
+    prefix: &'static str,
+) {
+    std::thread::spawn(move || {
+        let mut lines = BufReader::new(reader).lines();
+        while let Some(Ok(line)) = lines.next() {
+            let trimmed = line.trim_end();
+            if !trimmed.is_empty() {
+                AppState::push_log_line(&buf, format!("[{prefix}] {trimmed}"));
+            }
+        }
+    });
+}
+
 pub struct Runner;
 
 impl Runner {
@@ -45,6 +63,7 @@ impl Runner {
         script_path: &str,
         extra_args: &[String],
         status_arc: Arc<Mutex<crate::state::ServiceStatus>>,
+        log_buf: Option<LogBuffer>,
     ) -> Result<ServiceHandle, String> {
         if script_path.trim().is_empty() {
             return Err("Empty script path".into());
@@ -61,11 +80,25 @@ impl Runner {
         }
         command.creation_flags(CREATE_NO_WINDOW);
         command.stdin(Stdio::null());
-        command.stdout(Stdio::null());
-        command.stderr(Stdio::null());
+        if log_buf.is_some() {
+            command.stdout(Stdio::piped());
+            command.stderr(Stdio::piped());
+        } else {
+            command.stdout(Stdio::null());
+            command.stderr(Stdio::null());
+        }
 
-        let child = command.spawn().map_err(|e| format!("Failed to spawn script {script_path}: {e}"))?;
+        let mut child = command.spawn().map_err(|e| format!("Failed to spawn script {script_path}: {e}"))?;
         let pid = child.id();
+
+        if let Some(buf) = log_buf {
+            if let Some(stdout) = child.stdout.take() {
+                spawn_pipe_reader(stdout, buf.clone(), "stdout");
+            }
+            if let Some(stderr) = child.stderr.take() {
+                spawn_pipe_reader(stderr, buf, "stderr");
+            }
+        }
 
         let job_handle = unsafe {
             let job = CreateJobObjectW(std::ptr::null_mut(), std::ptr::null());
@@ -127,6 +160,7 @@ impl Runner {
     pub fn spawn_ps_command(
         command_text: &str,
         status_arc: Arc<Mutex<crate::state::ServiceStatus>>,
+        log_buf: Option<LogBuffer>,
     ) -> Result<ServiceHandle, String> {
         if command_text.trim().is_empty() {
             return Err("Empty command text".into());
@@ -142,11 +176,25 @@ impl Runner {
         command.arg(command_text);
         command.creation_flags(CREATE_NO_WINDOW);
         command.stdin(Stdio::null());
-        command.stdout(Stdio::null());
-        command.stderr(Stdio::null());
+        if log_buf.is_some() {
+            command.stdout(Stdio::piped());
+            command.stderr(Stdio::piped());
+        } else {
+            command.stdout(Stdio::null());
+            command.stderr(Stdio::null());
+        }
 
-        let child = command.spawn().map_err(|e| format!("Failed to spawn command: {e}"))?;
+        let mut child = command.spawn().map_err(|e| format!("Failed to spawn command: {e}"))?;
         let pid = child.id();
+
+        if let Some(buf) = log_buf {
+            if let Some(stdout) = child.stdout.take() {
+                spawn_pipe_reader(stdout, buf.clone(), "stdout");
+            }
+            if let Some(stderr) = child.stderr.take() {
+                spawn_pipe_reader(stderr, buf, "stderr");
+            }
+        }
 
         let job_handle = unsafe {
             let job = CreateJobObjectW(std::ptr::null_mut(), std::ptr::null());
@@ -171,6 +219,84 @@ impl Runner {
             }
             job
         };
+
+        Ok(ServiceHandle {
+            pid,
+            job_handle,
+            status: status_arc,
+        })
+    }
+
+    pub fn spawn_shell_command(
+        command_text: &str,
+        working_dir: Option<&str>,
+        status_arc: Arc<Mutex<crate::state::ServiceStatus>>,
+        log_buf: Option<LogBuffer>,
+    ) -> Result<ServiceHandle, String> {
+        let trimmed = command_text.trim();
+        if trimmed.is_empty() {
+            return Err("Command cannot be empty".into());
+        }
+
+        let mut command = Command::new("cmd");
+        command.arg("/C");
+        command.arg(trimmed);
+        if let Some(dir) = working_dir {
+            let d = dir.trim();
+            if !d.is_empty() {
+                if !std::path::Path::new(d).is_dir() {
+                    return Err(format!("Working directory not found: \"{d}\""));
+                }
+                command.current_dir(d);
+            }
+        }
+        command.creation_flags(CREATE_NO_WINDOW);
+        command.stdin(Stdio::null());
+        if log_buf.is_some() {
+            command.stdout(Stdio::piped());
+            command.stderr(Stdio::piped());
+        } else {
+            command.stdout(Stdio::null());
+            command.stderr(Stdio::null());
+        }
+
+        let mut child = command.spawn().map_err(|e| format!("Failed to start command \"{trimmed}\": {e}"))?;
+        let pid = child.id();
+
+        if let Some(buf) = log_buf {
+            if let Some(stdout) = child.stdout.take() {
+                spawn_pipe_reader(stdout, buf.clone(), "stdout");
+            }
+            if let Some(stderr) = child.stderr.take() {
+                spawn_pipe_reader(stderr, buf, "stderr");
+            }
+        }
+
+        let job_handle = unsafe {
+            let job = CreateJobObjectW(std::ptr::null_mut(), std::ptr::null());
+            if !job.is_null() {
+                let mut info: JOBOBJECT_BASIC_LIMIT_INFORMATION = std::mem::zeroed();
+                info.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                SetInformationJobObject(
+                    job,
+                    windows_sys::Win32::System::JobObjects::JobObjectBasicLimitInformation,
+                    &info as *const _ as *const _,
+                    std::mem::size_of::<JOBOBJECT_BASIC_LIMIT_INFORMATION>() as u32,
+                );
+                let process_handle = OpenProcess(
+                    PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION,
+                    0,
+                    pid,
+                );
+                if !process_handle.is_null() {
+                    AssignProcessToJobObject(job, process_handle);
+                    CloseHandle(process_handle);
+                }
+            }
+            job
+        };
+
+        *status_arc.lock().unwrap() = crate::state::ServiceStatus::Running;
 
         Ok(ServiceHandle {
             pid,

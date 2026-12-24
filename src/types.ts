@@ -1,10 +1,14 @@
+export type BlockKind = 'script' | 'command';
+
 export interface Block {
   id: string;
   name: string;
   script_path: string;
-  runner_path: string;
-  checker_path: string;
-  stopper_path: string;
+  kind?: BlockKind;
+  command?: string | null;
+  working_dir?: string | null;
+  auto_start?: boolean;
+  order?: number;
 }
 
 export enum ServiceStatus {
@@ -21,9 +25,14 @@ export interface BlockStatus {
   id: string;
   name: string;
   script_path: string;
+  kind?: BlockKind;
+  command?: string | null;
+  working_dir?: string | null;
   status: ServiceStatus;
   check_output?: string | null;
+  auto_start?: boolean;
   order?: number;
+  script_exists?: boolean;
 }
 
 export interface StopFunctionInfo {
