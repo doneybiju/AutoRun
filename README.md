@@ -163,7 +163,17 @@ if ($MyInvocation.InvocationName -ne ".") {
 
 ---
 
-## 🚀 Getting Started
+## 📥 Download & Install (Windows)
+
+Pre-built Windows installers are published on the [GitHub Releases](https://github.com/doneybiju/AutoRun/releases/latest) page:
+
+1. Download **`AutoRun_<version>_x64-setup.exe`** from the latest release.
+2. Run the installer. *(If Windows SmartScreen shows **"Windows protected your PC"**, click **More info → Run anyway** — the app is open-source and unsigned with a commercial Authenticode certificate.)*
+3. Future updates are delivered automatically inside the app via **Settings → Software Updates**.
+
+---
+
+## 🚀 Building from Source
 
 ### Prerequisites
 - Node.js (v18+)
@@ -174,8 +184,8 @@ if ($MyInvocation.InvocationName -ne ".") {
 
 1. Clone the repository:
    ```bash
-   git clone https://github.com/your-username/autorun.git
-   cd autorun
+   git clone https://github.com/doneybiju/AutoRun.git
+   cd AutoRun
    ```
 
 2. Install frontend dependencies:
