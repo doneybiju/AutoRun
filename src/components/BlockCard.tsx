@@ -350,37 +350,41 @@ export default function BlockCard({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [block.id, block.script_path, block.kind]);
 
-  // Check status when user switches back to the AutoRun window (rate-limited to 15s)
+  // Check status when user switches back to the AutoRun window (rate-limited to 30s, deferred so UI paints first)
   useEffect(() => {
     if (isFloatingClone) return;
-    const FOCUS_COOLDOWN_MS = 15000;
+    const FOCUS_COOLDOWN_MS = 30000;
+    let focusTimer: number | null = null;
 
     const triggerFocusCheck = () => {
       if (checkingRef.current) return;
       if (Date.now() - lastCheckedAtRef.current < FOCUS_COOLDOWN_MS) return;
-      lastCheckedAtRef.current = Date.now();
-      api
-        .checkBlock(block.id)
-        .then((result) => {
-          if (!mountedRef.current) return;
-          lastCheckedAtRef.current = Date.now();
-          setLocalBlock(result);
-          onStatusUpdate?.(result);
-        })
-        .catch((e) => console.error('Focus check failed', e));
-    };
-
-    const handleVisibility = () => {
-      if (document.visibilityState === 'visible') {
-        triggerFocusCheck();
+      if (focusTimer !== null) {
+        window.clearTimeout(focusTimer);
       }
+      focusTimer = window.setTimeout(() => {
+        focusTimer = null;
+        if (!mountedRef.current || checkingRef.current) return;
+        if (Date.now() - lastCheckedAtRef.current < FOCUS_COOLDOWN_MS) return;
+        lastCheckedAtRef.current = Date.now();
+        api
+          .checkBlock(block.id)
+          .then((result) => {
+            if (!mountedRef.current) return;
+            lastCheckedAtRef.current = Date.now();
+            setLocalBlock(result);
+            onStatusUpdate?.(result);
+          })
+          .catch((e) => console.error('Focus check failed', e));
+      }, 180);
     };
 
     window.addEventListener('focus', triggerFocusCheck);
-    document.addEventListener('visibilitychange', handleVisibility);
     return () => {
       window.removeEventListener('focus', triggerFocusCheck);
-      document.removeEventListener('visibilitychange', handleVisibility);
+      if (focusTimer !== null) {
+        window.clearTimeout(focusTimer);
+      }
     };
   }, [block.id, isFloatingClone, onStatusUpdate]);
 

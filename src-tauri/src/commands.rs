@@ -228,7 +228,7 @@ pub fn set_auto_start(state: State<'_, AppState>, id: String, auto_start: bool) 
 }
 
 #[tauri::command]
-pub fn stop_block(state: State<'_, AppState>, id: String) -> Result<(), String> {
+pub async fn stop_block(state: State<'_, AppState>, id: String) -> Result<(), String> {
     let block = {
         let blocks = state.blocks.lock().unwrap();
         blocks.get(&id).cloned().ok_or_else(|| format!("Block {} not found", id))?
@@ -236,27 +236,46 @@ pub fn stop_block(state: State<'_, AppState>, id: String) -> Result<(), String> 
 
     let log_key = block.log_key();
     state.append_log(&log_key, "Action", &format!("Stopping block \"{}\"", block.name));
+    let log_buf = state.log_buffer_for(&log_key);
 
     if !block.is_command() {
-        if let Err(err) = ensure_script_exists(&block.script_path) {
-            state.append_log(&log_key, "stderr", &err);
-        } else {
-            // Dynamically detect and invoke all Stop-* functions in the script, plus Invoke-Stopper if present
-            let command_text = format!(
-                r#"$File = '{}'; if (Test-Path $File) {{ . $File; $AST = [System.Management.Automation.Language.Parser]::ParseFile($File,[ref]$null,[ref]$null); $Funcs = $AST.FindAll({{ param($Node) $Node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $Node.Name -match '^Stop-.+' }}, $true); foreach ($f in $Funcs) {{ & $f.Name }}; if (Get-Command Invoke-Stopper -ErrorAction SilentlyContinue) {{ Invoke-Stopper }} }}"#,
-                block.script_path.replace("'", "''")
-            );
-            match Runner::execute_ps_command(&command_text) {
-                Ok(out) => {
-                    if !out.trim().is_empty() {
-                        state.append_log(&log_key, "stdout", &out);
+        let script_path = block.script_path.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            if let Err(err) = ensure_script_exists(&script_path) {
+                for line in err.lines() {
+                    let t = line.trim_end();
+                    if !t.is_empty() {
+                        AppState::push_log_line(&log_buf, format!("[stderr] {t}"));
                     }
                 }
-                Err(err) => {
-                    state.append_log(&log_key, "stderr", &err);
+            } else {
+                // Dynamically detect and invoke all Stop-* functions in the script, plus Invoke-Stopper if present
+                let command_text = format!(
+                    r#"$File = '{}'; if (Test-Path $File) {{ . $File; $AST = [System.Management.Automation.Language.Parser]::ParseFile($File,[ref]$null,[ref]$null); $Funcs = $AST.FindAll({{ param($Node) $Node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $Node.Name -match '^Stop-.+' }}, $true); foreach ($f in $Funcs) {{ & $f.Name }}; if (Get-Command Invoke-Stopper -ErrorAction SilentlyContinue) {{ Invoke-Stopper }} }}"#,
+                    script_path.replace("'", "''")
+                );
+                match Runner::execute_ps_command(&command_text) {
+                    Ok(out) => {
+                        for line in out.lines() {
+                            let t = line.trim_end();
+                            if !t.is_empty() {
+                                AppState::push_log_line(&log_buf, format!("[stdout] {t}"));
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        for line in err.lines() {
+                            let t = line.trim_end();
+                            if !t.is_empty() {
+                                AppState::push_log_line(&log_buf, format!("[stderr] {t}"));
+                            }
+                        }
+                    }
                 }
             }
-        }
+        })
+        .await
+        .map_err(|e| format!("Task join error: {e}"))?;
     }
 
     let mut services = state.services.lock().unwrap();
@@ -268,7 +287,7 @@ pub fn stop_block(state: State<'_, AppState>, id: String) -> Result<(), String> 
 }
 
 #[tauri::command]
-pub fn check_block(state: State<'_, AppState>, id: String) -> Result<BlockStatus, String> {
+pub async fn check_block(state: State<'_, AppState>, id: String) -> Result<BlockStatus, String> {
     let block = {
         let blocks = state.blocks.lock().unwrap();
         blocks.get(&id).cloned().ok_or_else(|| format!("Block {} not found", id))?
@@ -325,14 +344,20 @@ pub fn check_block(state: State<'_, AppState>, id: String) -> Result<BlockStatus
         });
     }
 
-    let check_args = vec!["-Action".to_string(), "status".to_string()];
-    let output = match Runner::execute_sync_ps1(&block.script_path, &check_args) {
-        Ok(out) => out,
-        Err(e) => {
-            state.append_log(&block.script_path, "stderr", &format!("Check error: {e}"));
-            format!("Error: {e}")
+    let log_buf = state.log_buffer_for(&block.script_path);
+    let script_path = block.script_path.clone();
+    let output = tauri::async_runtime::spawn_blocking(move || {
+        let check_args = vec!["-Action".to_string(), "status".to_string()];
+        match Runner::execute_sync_ps1(&script_path, &check_args) {
+            Ok(out) => out,
+            Err(e) => {
+                AppState::push_log_line(&log_buf, format!("[stderr] Check error: {e}"));
+                format!("Error: {e}")
+            }
         }
-    };
+    })
+    .await
+    .map_err(|e| format!("Task join error: {e}"))?;
 
     // Robust status parsing for public release
     let lower = output.to_lowercase();
@@ -386,27 +411,35 @@ pub fn check_block(state: State<'_, AppState>, id: String) -> Result<BlockStatus
 }
 
 #[tauri::command]
-pub fn detect_start_functions(script_path: String) -> Result<Vec<String>, String> {
+pub async fn detect_start_functions(script_path: String) -> Result<Vec<String>, String> {
     ensure_script_exists(&script_path)?;
-    let command_text = format!(
-        "$File = '{}'; $AST = [System.Management.Automation.Language.Parser]::ParseFile($File,[ref]$null,[ref]$null); $Funcs = $AST.FindAll({{ param($Node) $Node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $Node.Name -match '^Start-.+' }}, $true); $Names = @($Funcs | ForEach-Object {{ $_.Name -replace '^Start-', '' }}); $Names | ConvertTo-Json",
-        script_path.replace("'", "''")
-    );
-    let output = Runner::execute_ps_command(&command_text)?;
-    let names: Vec<String> = serde_json::from_str(&output).unwrap_or_default();
-    Ok(names)
+    tauri::async_runtime::spawn_blocking(move || {
+        let command_text = format!(
+            "$File = '{}'; $AST = [System.Management.Automation.Language.Parser]::ParseFile($File,[ref]$null,[ref]$null); $Funcs = $AST.FindAll({{ param($Node) $Node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $Node.Name -match '^Start-.+' }}, $true); $Names = @($Funcs | ForEach-Object {{ $_.Name -replace '^Start-', '' }}); $Names | ConvertTo-Json",
+            script_path.replace("'", "''")
+        );
+        let output = Runner::execute_ps_command(&command_text)?;
+        let names: Vec<String> = serde_json::from_str(&output).unwrap_or_default();
+        Ok(names)
+    })
+    .await
+    .map_err(|e| format!("Task join error: {e}"))?
 }
 
 #[tauri::command]
-pub fn detect_stop_functions(script_path: String) -> Result<Vec<String>, String> {
+pub async fn detect_stop_functions(script_path: String) -> Result<Vec<String>, String> {
     ensure_script_exists(&script_path)?;
-    let command_text = format!(
-        "$File = '{}'; $AST = [System.Management.Automation.Language.Parser]::ParseFile($File,[ref]$null,[ref]$null); $Funcs = $AST.FindAll({{ param($Node) $Node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $Node.Name -match '^Stop-.+' }}, $true); $Names = @($Funcs | ForEach-Object {{ $_.Name }}); $Names | ConvertTo-Json",
-        script_path.replace("'", "''")
-    );
-    let output = Runner::execute_ps_command(&command_text)?;
-    let names: Vec<String> = serde_json::from_str(&output).unwrap_or_default();
-    Ok(names)
+    tauri::async_runtime::spawn_blocking(move || {
+        let command_text = format!(
+            "$File = '{}'; $AST = [System.Management.Automation.Language.Parser]::ParseFile($File,[ref]$null,[ref]$null); $Funcs = $AST.FindAll({{ param($Node) $Node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $Node.Name -match '^Stop-.+' }}, $true); $Names = @($Funcs | ForEach-Object {{ $_.Name }}); $Names | ConvertTo-Json",
+            script_path.replace("'", "''")
+        );
+        let output = Runner::execute_ps_command(&command_text)?;
+        let names: Vec<String> = serde_json::from_str(&output).unwrap_or_default();
+        Ok(names)
+    })
+    .await
+    .map_err(|e| format!("Task join error: {e}"))?
 }
 
 #[tauri::command]
@@ -449,27 +482,40 @@ pub fn run_function(state: State<'_, AppState>, script_path: String, function_na
 }
 
 #[tauri::command]
-pub fn stop_function(state: State<'_, AppState>, script_path: String, function_name: String) -> Result<(), String> {
+pub async fn stop_function(state: State<'_, AppState>, script_path: String, function_name: String) -> Result<(), String> {
     ensure_script_exists(&script_path)?;
     state.append_log(&script_path, "Action", &format!("Running {function_name}"));
-    // Dot-source the PS1 file then call the specific Stop-* function
-    let command_text = format!(
-        ". '{}'; {}",
-        script_path.replace("'", "''"),
-        function_name.replace("'", "''")
-    );
-    match Runner::execute_ps_command(&command_text) {
-        Ok(out) => {
-            if !out.trim().is_empty() {
-                state.append_log(&script_path, "stdout", &out);
+    let log_buf = state.log_buffer_for(&script_path);
+    tauri::async_runtime::spawn_blocking(move || {
+        // Dot-source the PS1 file then call the specific Stop-* function
+        let command_text = format!(
+            ". '{}'; {}",
+            script_path.replace("'", "''"),
+            function_name.replace("'", "''")
+        );
+        match Runner::execute_ps_command(&command_text) {
+            Ok(out) => {
+                for line in out.lines() {
+                    let t = line.trim_end();
+                    if !t.is_empty() {
+                        AppState::push_log_line(&log_buf, format!("[stdout] {t}"));
+                    }
+                }
+                Ok(())
             }
-            Ok(())
+            Err(err) => {
+                for line in err.lines() {
+                    let t = line.trim_end();
+                    if !t.is_empty() {
+                        AppState::push_log_line(&log_buf, format!("[stderr] {t}"));
+                    }
+                }
+                Err(err)
+            }
         }
-        Err(err) => {
-            state.append_log(&script_path, "stderr", &err);
-            Err(err)
-        }
-    }
+    })
+    .await
+    .map_err(|e| format!("Task join error: {e}"))?
 }
 
 #[tauri::command]
