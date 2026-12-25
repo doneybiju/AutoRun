@@ -6,6 +6,18 @@ It allows you to group related background commands, scripts, servers, and Virtua
 
 ---
 
+## 📸 Screenshots
+
+| Dashboard | Block Details & Live Logs |
+| :---: | :---: |
+| ![Main Dashboard](docs/screenshots/Main_Dashboard.png) | ![Block Details and Live Logs](docs/screenshots/Logs_Showing_Inside_Block_Title.png) |
+
+| Create Automation Block | Preferences & Settings |
+| :---: | :---: |
+| ![Create New Automation Block](docs/screenshots/Create%20New%20Automation%20Block.png) | ![Settings](docs/screenshots/Settings.png) |
+
+---
+
 ## 🎯 Who Is It For?
 
 - **Developers & Power Users:** Tired of manually opening multiple PowerShell windows, starting Docker containers, booting VirtualBox VMs, and launching API servers every time you sit down at your desk.
