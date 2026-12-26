@@ -57,7 +57,7 @@ jobs:
             Format-Table -AutoSize
 
       - name: Attest Build Provenance
-        uses: actions/attest-build-provenance@8998f949152b193b063cb0ec769d69d929409be # v2.4.0
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
         with:
           subject-path: |
             src-tauri/target/release/bundle/nsis/*.exe

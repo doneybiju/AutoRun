@@ -209,6 +209,29 @@ impl Runner {
         status_arc: Arc<Mutex<crate::state::ServiceStatus>>,
         log_buf: Option<LogBuffer>,
     ) -> Result<ServiceHandle, String> {
+        Self::spawn_ps_command_with_env(command_text, &[], status_arc, log_buf)
+    }
+
+    pub fn spawn_ps_script_command(
+        script_path: &str,
+        command_text: &str,
+        status_arc: Arc<Mutex<crate::state::ServiceStatus>>,
+        log_buf: Option<LogBuffer>,
+    ) -> Result<ServiceHandle, String> {
+        Self::spawn_ps_command_with_env(
+            command_text,
+            &[("AUTORUN_SCRIPT", script_path)],
+            status_arc,
+            log_buf,
+        )
+    }
+
+    fn spawn_ps_command_with_env(
+        command_text: &str,
+        envs: &[(&str, &str)],
+        status_arc: Arc<Mutex<crate::state::ServiceStatus>>,
+        log_buf: Option<LogBuffer>,
+    ) -> Result<ServiceHandle, String> {
         if command_text.trim().is_empty() {
             return Err("Empty command text".into());
         }
@@ -219,6 +242,9 @@ impl Runner {
         command.arg("-NoProfile");
         command.arg("-ExecutionPolicy");
         command.arg("Bypass");
+        for (k, v) in envs {
+            command.env(k, v);
+        }
         command.arg("-Command");
         command.arg(command_text);
         command.creation_flags(CREATE_NO_WINDOW);
@@ -309,10 +335,21 @@ impl Runner {
     }
 
     pub fn execute_ps_command(command_text: &str) -> Result<String, String> {
+        Self::execute_ps_command_with_env(command_text, &[])
+    }
+
+    pub fn execute_ps_script_command(script_path: &str, command_text: &str) -> Result<String, String> {
+        Self::execute_ps_command_with_env(command_text, &[("AUTORUN_SCRIPT", script_path)])
+    }
+
+    fn execute_ps_command_with_env(command_text: &str, envs: &[(&str, &str)]) -> Result<String, String> {
         let mut command = Command::new("powershell");
         command.arg("-NoProfile");
         command.arg("-ExecutionPolicy");
         command.arg("Bypass");
+        for (k, v) in envs {
+            command.env(k, v);
+        }
         command.arg("-Command");
         command.arg(command_text);
         command.creation_flags(CREATE_NO_WINDOW);

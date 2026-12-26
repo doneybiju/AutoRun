@@ -80,11 +80,8 @@ pub fn start_block_inner(state: &AppState, block: &Block) -> Result<(), String> 
     ensure_script_exists(&block.script_path)?;
 
     // Check if script has any Start-* functions before attempting to run
-    let detect_command = format!(
-        "$File = '{}'; $AST = [System.Management.Automation.Language.Parser]::ParseFile($File,[ref]$null,[ref]$null); $Funcs = $AST.FindAll({{ param($Node) $Node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $Node.Name -match '^Start-.+' }}, $true); if ($Funcs.Count -gt 0) {{ 'HAS_START' }} else {{ 'NO_START' }}",
-        block.script_path.replace("'", "''")
-    );
-    let detection = match Runner::execute_ps_command(&detect_command) {
+    let detect_command = "$AST = [System.Management.Automation.Language.Parser]::ParseFile($env:AUTORUN_SCRIPT,[ref]$null,[ref]$null); $Funcs = $AST.FindAll({ param($Node) $Node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $Node.Name -match '^Start-.+' }, $true); if ($Funcs.Count -gt 0) { 'HAS_START' } else { 'NO_START' }";
+    let detection = match Runner::execute_ps_script_command(&block.script_path, detect_command) {
         Ok(out) => out.trim().to_string(),
         Err(e) => return Err(format!("Failed to detect start functions in script {}: {}", block.script_path, e)),
     };
@@ -261,11 +258,8 @@ pub async fn stop_block(state: State<'_, AppState>, id: String) -> Result<(), St
                 }
             } else {
                 // Call Invoke-Stopper if defined; otherwise call each Stop-* function once (never both)
-                let command_text = format!(
-                    r#"$File = '{}'; if (Test-Path $File) {{ . $File; $AST = [System.Management.Automation.Language.Parser]::ParseFile($File,[ref]$null,[ref]$null); $HasStopper = $AST.FindAll({{ param($Node) $Node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $Node.Name -eq 'Invoke-Stopper' }}, $true); if ($HasStopper.Count -gt 0 -and (Get-Command Invoke-Stopper -ErrorAction SilentlyContinue)) {{ Write-Host '[Stop Path] Calling Invoke-Stopper'; Invoke-Stopper }} else {{ $Funcs = $AST.FindAll({{ param($Node) $Node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $Node.Name -match '^Stop-.+' }}, $true); $Names = ($Funcs | ForEach-Object {{ $_.Name }}) -join ', '; Write-Host "[Stop Path] Calling Stop-* functions: $Names"; foreach ($f in $Funcs) {{ & $f.Name }} }} }}"#,
-                    script_path.replace("'", "''")
-                );
-                match Runner::execute_ps_command(&command_text) {
+                let command_text = r#"if (Test-Path -LiteralPath $env:AUTORUN_SCRIPT) { . $env:AUTORUN_SCRIPT; $AST = [System.Management.Automation.Language.Parser]::ParseFile($env:AUTORUN_SCRIPT,[ref]$null,[ref]$null); $HasStopper = $AST.FindAll({ param($Node) $Node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $Node.Name -eq 'Invoke-Stopper' }, $true); if ($HasStopper.Count -gt 0 -and (Get-Command Invoke-Stopper -ErrorAction SilentlyContinue)) { Write-Host '[Stop Path] Calling Invoke-Stopper'; Invoke-Stopper } else { $Funcs = $AST.FindAll({ param($Node) $Node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $Node.Name -match '^Stop-.+' }, $true); $Names = ($Funcs | ForEach-Object { $_.Name }) -join ', '; Write-Host "[Stop Path] Calling Stop-* functions: $Names"; foreach ($f in $Funcs) { & $f.Name } } }"#;
+                match Runner::execute_ps_script_command(&script_path, command_text) {
                     Ok(out) => {
                         for line in out.lines() {
                             let t = line.trim_end();
@@ -521,11 +515,8 @@ pub async fn check_block(state: State<'_, AppState>, id: String) -> Result<Block
 pub async fn detect_start_functions(script_path: String) -> Result<Vec<String>, String> {
     ensure_script_exists(&script_path)?;
     tauri::async_runtime::spawn_blocking(move || {
-        let command_text = format!(
-            "$File = '{}'; $AST = [System.Management.Automation.Language.Parser]::ParseFile($File,[ref]$null,[ref]$null); $Funcs = $AST.FindAll({{ param($Node) $Node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $Node.Name -match '^Start-.+' }}, $true); $Names = @($Funcs | ForEach-Object {{ $_.Name -replace '^Start-', '' }}); $Names | ConvertTo-Json",
-            script_path.replace("'", "''")
-        );
-        let output = Runner::execute_ps_command(&command_text)?;
+        let command_text = "$AST = [System.Management.Automation.Language.Parser]::ParseFile($env:AUTORUN_SCRIPT,[ref]$null,[ref]$null); $Funcs = $AST.FindAll({ param($Node) $Node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $Node.Name -match '^Start-.+' }, $true); $Names = @($Funcs | ForEach-Object { $_.Name -replace '^Start-', '' }); $Names | ConvertTo-Json";
+        let output = Runner::execute_ps_script_command(&script_path, command_text)?;
         let names: Vec<String> = serde_json::from_str(&output).unwrap_or_default();
         Ok(names)
     })
@@ -537,11 +528,8 @@ pub async fn detect_start_functions(script_path: String) -> Result<Vec<String>, 
 pub async fn detect_stop_functions(script_path: String) -> Result<Vec<String>, String> {
     ensure_script_exists(&script_path)?;
     tauri::async_runtime::spawn_blocking(move || {
-        let command_text = format!(
-            "$File = '{}'; $AST = [System.Management.Automation.Language.Parser]::ParseFile($File,[ref]$null,[ref]$null); $Funcs = $AST.FindAll({{ param($Node) $Node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $Node.Name -match '^Stop-.+' }}, $true); $Names = @($Funcs | ForEach-Object {{ $_.Name }}); $Names | ConvertTo-Json",
-            script_path.replace("'", "''")
-        );
-        let output = Runner::execute_ps_command(&command_text)?;
+        let command_text = "$AST = [System.Management.Automation.Language.Parser]::ParseFile($env:AUTORUN_SCRIPT,[ref]$null,[ref]$null); $Funcs = $AST.FindAll({ param($Node) $Node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $Node.Name -match '^Stop-.+' }, $true); $Names = @($Funcs | ForEach-Object { $_.Name }); $Names | ConvertTo-Json";
+        let output = Runner::execute_ps_script_command(&script_path, command_text)?;
         let names: Vec<String> = serde_json::from_str(&output).unwrap_or_default();
         Ok(names)
     })
@@ -612,16 +600,12 @@ pub fn run_function(state: State<'_, AppState>, script_path: String, function_na
         }
     }
 
-    let command_text = format!(
-        ". '{}'; {}",
-        script_path.replace("'", "''"),
-        prefixed_name
-    );
+    let command_text = format!(". $env:AUTORUN_SCRIPT; {prefixed_name}");
 
     state.append_log(&script_path, "Action", &format!("Running {prefixed_name}"));
     let log_buf = state.log_buffer_for(&script_path);
     let status_arc = Arc::new(Mutex::new(ServiceStatus::Running));
-    let handle = Runner::spawn_ps_command(&command_text, status_arc, Some(log_buf))?;
+    let handle = Runner::spawn_ps_script_command(&script_path, &command_text, status_arc, Some(log_buf))?;
 
     let mut started = state.started_functions.lock().unwrap();
     started.insert(key, handle);
@@ -639,12 +623,8 @@ pub async fn stop_function(state: State<'_, AppState>, script_path: String, func
         AppState::push_log_line(&log_buf, format!("[Action] Running {fn_for_log}"));
 
         // Dot-source the PS1 file then call the specific Stop-* function
-        let command_text = format!(
-            ". '{}'; {}",
-            script_path.replace("'", "''"),
-            function_name
-        );
-        match Runner::execute_ps_command(&command_text) {
+        let command_text = format!(". $env:AUTORUN_SCRIPT; {function_name}");
+        match Runner::execute_ps_script_command(&script_path, &command_text) {
             Ok(out) => {
                 for line in out.lines() {
                     let t = line.trim_end();
@@ -851,12 +831,11 @@ pub struct ImportBlockPreview {
 fn detect_ps_functions_sync(script_path: &str, pattern: &str, strip_start: bool) -> Vec<String> {
     let replace_expr = if strip_start { " -replace '^Start-', ''" } else { "" };
     let command_text = format!(
-        "$File = '{}'; $AST = [System.Management.Automation.Language.Parser]::ParseFile($File,[ref]$null,[ref]$null); $Funcs = $AST.FindAll({{ param($Node) $Node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $Node.Name -match '{}' }}, $true); $Names = @($Funcs | ForEach-Object {{ $_.Name{} }}); $Names | ConvertTo-Json",
-        script_path.replace("'", "''"),
+        "$AST = [System.Management.Automation.Language.Parser]::ParseFile($env:AUTORUN_SCRIPT,[ref]$null,[ref]$null); $Funcs = $AST.FindAll({{ param($Node) $Node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $Node.Name -match '{}' }}, $true); $Names = @($Funcs | ForEach-Object {{ $_.Name{} }}); $Names | ConvertTo-Json",
         pattern,
         replace_expr
     );
-    let output = match Runner::execute_ps_command(&command_text) {
+    let output = match Runner::execute_ps_script_command(script_path, &command_text) {
         Ok(out) => out,
         Err(_) => return Vec::new(),
     };
