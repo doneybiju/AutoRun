@@ -6,7 +6,7 @@ use crate::state::{AppState, LogBuffer};
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, STILL_ACTIVE};
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOBOBJECT_BASIC_LIMIT_INFORMATION,
-    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, SetInformationJobObject,
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, SetInformationJobObject, TerminateJobObject,
 };
 use windows_sys::Win32::System::Threading::{
     GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -329,13 +329,23 @@ impl Runner {
     pub fn stop(handle: ServiceHandle) {
         unsafe {
             if !handle.job_handle.is_null() {
+                TerminateJobObject(handle.job_handle, 1);
                 CloseHandle(handle.job_handle);
-            } else {
-                let p = OpenProcess(PROCESS_TERMINATE, 0, handle.pid);
-                if !p.is_null() {
-                    TerminateProcess(p, 1);
-                    CloseHandle(p);
-                }
+            }
+        }
+        // Always ensure the full process tree (e.g. cmd.exe -> python/node) is terminated
+        let _ = Command::new("taskkill")
+            .args(["/F", "/T", "/PID", &handle.pid.to_string()])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        unsafe {
+            let p = OpenProcess(PROCESS_TERMINATE, 0, handle.pid);
+            if !p.is_null() {
+                TerminateProcess(p, 1);
+                CloseHandle(p);
             }
         }
         *handle.status.lock().unwrap() = crate::state::ServiceStatus::Stopped;
