@@ -1,7 +1,7 @@
 {
   "$schema": "https://tauri.app/schema/config.json",
   "productName": "AutoRun",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "identifier": "com.aut.run",
   "app": {
     "windows": [
@@ -27,7 +27,7 @@
   "bundle": {
     "active": true,
     "createUpdaterArtifacts": true,
-    "targets": "all",
+    "targets": ["nsis"],
     "icon": [
       "icons/icon.ico"
     ]

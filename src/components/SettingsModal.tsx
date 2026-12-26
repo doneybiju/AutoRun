@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { getVersion } from '@tauri-apps/api/app';
 import type { AppPrefs } from '../context';
 import type { ImportBlockPreview } from '../types';
 import { api } from '../api';
@@ -28,12 +29,16 @@ export default function SettingsModal({
   const [launchAtStartup, setLaunchAtStartup] = useState(false);
   const [busyStartup, setBusyStartup] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [appVersion, setAppVersion] = useState<string | null>(null);
 
   useEffect(() => {
     api
       .getLaunchAtStartup()
       .then((enabled) => setLaunchAtStartup(Boolean(enabled)))
       .catch(() => setLaunchAtStartup(false));
+    getVersion()
+      .then((v) => setAppVersion(v))
+      .catch(() => setAppVersion(null));
   }, []);
 
   useEffect(() => {
@@ -213,7 +218,14 @@ export default function SettingsModal({
           <div className="pref-row">
             <div>
               <div className="pref-title">Software Updates</div>
-              <div className="pref-desc">Check GitHub Releases for a newer signed version of AutoRun.</div>
+              <div className="pref-desc">
+                Check GitHub Releases for a newer signed version of AutoRun.
+                {appVersion && (
+                  <div style={{ marginTop: '4px', color: 'var(--text-muted)', fontSize: '0.72rem' }}>
+                    Current installed version: <code style={{ color: '#93c5fd' }}>v{appVersion}</code>
+                  </div>
+                )}
+              </div>
             </div>
             <button
               type="button"
