@@ -54,6 +54,7 @@ function parseServiceStatus(output?: string | null): Record<string, string> {
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
         const statuses: Record<string, string> = {};
         for (const [key, val] of Object.entries(parsed)) {
+          if (key.toLowerCase() === 'status') continue;
           if (typeof val === 'number') {
             statuses[key] = val === 1 ? 'Running' : 'Stopped';
           } else if (typeof val === 'boolean') {

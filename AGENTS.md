@@ -8,17 +8,17 @@ It groups related background commands and servers into **Blocks** (for example, 
 
 Core features:
 
-- **Dashboard Cards:** Grid of block cards with live status (`Stopped`, `Starting`, `Running`, `Failed`), a **Run** button (starts steps in order with optional delays), and a **Stop All** button (stops running processes in reverse order).
-- **Headless Execution:** Runs commands silently in the background on Windows without popping up PowerShell or console windows.
-- **Block Detail Inspector:** Clicking a block opens a drawer showing each service's status, PID, memory usage, live stdout/stderr logs, and an individual **Stop** button.
-- **Create / Edit Block Modal:** Add or edit blocks, reorder steps, set `startup_delay_ms`, toggle `headless`, and specify an optional `stop_cmd`.
+- **Dashboard Cards:** Drag-and-drop grid of block cards with live status (`ACTIVE`, `SEMIACTIVE`, `INACTIVE`, `FAILED`), per-service **Run/Stop** toggles, **Run**, **Stop** (plus individual stop dropdown), and **Check** buttons.
+- **Headless Execution:** Runs `.ps1` scripts and single-line CLI commands silently in the background on Windows without popping up PowerShell or console windows (`CREATE_NO_WINDOW`).
+- **Block Details & Live Logs:** Clicking a block title opens a modal showing the script path or command, **Auto-Start on Launch** toggle, and a live 200-line `stdout`/`stderr` log viewer.
+- **Create / Edit Block Modal:** Choose between **PowerShell Script (`.ps1`)** or **Quick Command (CLI)** blocks, and toggle `auto_start`. (Startup delays like `Start-Sleep` and custom teardown logic belong inside the `.ps1` script itself.)
 
 ## Tech Stack
 
 - **Desktop Shell:** Tauri v2 (uses Windows WebView2)
-- **Backend:** Rust (`tokio`, `serde`, `serde_json`, `sysinfo`, `windows-sys`)
+- **Backend:** Rust (`tokio`, `serde`, `serde_json`, `windows-sys`)
 - **Frontend:** React + TypeScript + Tailwind CSS
-- **Config Storage:** Local `blocks.json` inside the app config directory (`%APPDATA%`)
+- **Config Storage:** Local `blocks.json` inside the app config directory (`%APPDATA%`) with atomic writes and `blocks.json.bak` backups
 
 ## Project Folder Structure
 
@@ -26,21 +26,26 @@ Core features:
 AutoRun/
 ├── src-tauri/                  # Rust backend & Tauri configuration
 │   ├── Cargo.toml              # Rust dependencies
-│   ├── tauri.conf.json         # Window, tray, and bundle settings
+│   ├── tauri.conf.json         # Window, updater, and bundle settings
 │   ├── capabilities/           # Tauri v2 permission/capability definitions
 │   └── src/
 │       ├── main.rs             # App entry point, state init, tray & command registration
-│       ├── state.rs            # Block/service models, process map, log ring buffer
-│       ├── runner.rs           # Headless spawning, Job Objects, start/stop orchestration
+│       ├── state.rs            # Block/service models, atomic config persistence, log ring buffer
+│       ├── runner.rs           # Headless spawning, extended Job Objects, process-tree termination
 │       └── commands.rs         # Tauri IPC commands exposed to the UI
 ├── src/                        # Frontend UI
 │   ├── types.ts                # TypeScript interfaces matching Rust structs
 │   ├── api.ts                  # Typed wrappers around Tauri `invoke` calls
 │   ├── components/
-│   │   ├── Dashboard.tsx       # Block cards grid & top bar
-│   │   ├── BlockCard.tsx       # Single block card (Run / Stop All / status)
-│   │   ├── BlockDrawer.tsx     # Individual running servers, PIDs, memory, logs, per-server Stop
-│   │   └── CreateBlockModal.tsx# Create/edit blocks, steps, delays, headless & stop commands
+│   │   ├── Dashboard.tsx       # Drag-and-drop block cards grid & first-run empty state
+│   │   ├── BlockCard.tsx       # Single block card (Run / Stop / Check / per-service toggles)
+│   │   ├── BlockDrawer.tsx     # Script/command details, auto-start toggle, live stdout/stderr logs
+│   │   ├── CreateBlockModal.tsx# Two-step block creator (.ps1 script or Quick Command CLI)
+│   │   ├── ImportPreviewModal.tsx # Security review modal before importing blocks.json
+│   │   ├── QuickStartCard.tsx  # Onboarding & sample .ps1 generator
+│   │   ├── ScriptGuideModal.tsx# In-app .ps1 structure guide
+│   │   ├── SettingsModal.tsx   # Preferences, Windows startup, tray, export/import, updates
+│   │   └── UpdateModal.tsx     # Signed in-app auto-updater UI
 │   ├── App.tsx
 │   └── main.tsx
 ├── package.json

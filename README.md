@@ -22,26 +22,28 @@ It allows you to group related background commands, scripts, servers, and Virtua
 
 - **Developers & Power Users:** Tired of manually opening multiple PowerShell windows, starting Docker containers, booting VirtualBox VMs, and launching API servers every time you sit down at your desk.
 - **Homelab Operators:** Managing local microservices, background daemons, tunnels, and relay servers on Windows.
-- **Automation Enthusiasts:** Needing headless background execution with real-time log monitoring, resource tracking (PID & memory), and graceful shutdown orchestration in reverse order.
+- **Automation Enthusiasts:** Needing headless background execution with real-time `stdout`/`stderr` log monitoring, Windows Job Object process-tree cleanup, and custom PowerShell orchestration.
 
 ---
 
 ## 🛠️ Tech Stack
 
 - **Desktop Shell:** Tauri v2 (utilizing native Windows WebView2)
-- **Backend Core:** Rust (`tokio`, `serde`, `serde_json`, `sysinfo`, Windows Job Objects)
-- **Frontend UI:** React + TypeScript + Tailwind CSS + Lucide Icons
-- **Configuration Storage:** Local `blocks.json` inside `%APPDATA%`
+- **Backend Core:** Rust (`tokio`, `serde`, `serde_json`, `windows-sys` Job Objects & process management)
+- **Frontend UI:** React + TypeScript + Tailwind CSS
+- **Configuration Storage:** Local `blocks.json` inside `%APPDATA%` (with atomic writes and `blocks.json.bak` backups)
 
 ---
 
 ## ✨ Core Features
 
-1. **Dashboard Cards:** Clean grid of block cards with live status indicators (`Stopped`, `Starting`, `Running`, `Failed`), a **Run** button (sequential execution with optional delays), and a **Stop All** button (graceful teardown in reverse order).
-2. **Headless Execution:** Runs commands silently in the background on Windows without flashing PowerShell or console command prompt windows.
-3. **Block Detail Inspector Drawer:** Clicking any block opens an inspector showing each service's status, PID, memory usage, live stdout/stderr logs, and individual **Stop** buttons.
-4. **Create / Edit Block Modal:** Add or reorder steps, set `startup_delay_ms`, toggle `headless`, and configure custom `stop_cmd` or PowerShell automation scripts.
-5. **PowerShell Script Integration:** Deep bi-directional integration with `.ps1` automation scripts as the source of truth for complex multi-service stacks.
+1. **Dashboard Cards:** Drag-and-drop grid of block cards with live status pills (`ACTIVE`, `SEMIACTIVE`, `INACTIVE`, `FAILED`), per-service **Run/Stop** toggles, **Run** / **Stop** (with single-service stop dropdown) / **Check** buttons, and real-time search.
+2. **Headless Execution:** Runs PowerShell scripts and CLI commands silently in the background on Windows without popping up console windows (`CREATE_NO_WINDOW`).
+3. **Block Details & Live Logs:** Clicking a block title opens the details modal showing the script path or command, **Auto-Start on Launch** toggle, and a live 200-line `stdout`/`stderr` log viewer.
+4. **Two Block Modes (Create / Edit Modal):**
+   - **PowerShell Script (`.ps1`):** Automatically discovers `Start-*` and `Stop-*` functions via PowerShell AST. Startup delays (`Start-Sleep`) and multi-step stop logic live directly inside your `.ps1` script.
+   - **Quick Command (CLI):** Run any single-line command (e.g., `ollama serve` or `npm run dev`) with an optional working directory—no `.ps1` file required.
+5. **Desktop & Safety Features:** System tray with **Minimize to Tray on Close**, optional **Start with Windows**, **Confirm Before Delete**, **Export / Import `blocks.json`** with a pre-import security preview, and signed in-app auto-updates via GitHub Releases.
 
 ---
 
@@ -140,11 +142,9 @@ function Invoke-Decide {
 }
 
 function Invoke-Stopper {
-    if ($Stp -eq 1) {
-        if ($omni -eq 1) { Stop-Omniroute }
-        if ($HRMS -eq 1) { Stop-Hermes }
-        if ($kali -eq 1) { Stop-Kali }
-    }
+    Stop-Omniroute
+    Stop-Hermes
+    Stop-Kali
 }
 
 # --- Critical: Dot-Sourcing Guard ---
@@ -155,7 +155,19 @@ if ($MyInvocation.InvocationName -ne ".") {
     switch ($Action) {
         "status" {
             $res = Get-ServiceStatus
-            # Output status summary...
+            $overall = if ($res.omni -eq 1 -and $res.hermes -eq 1 -and $res.kali -eq 1) {
+                "Active"
+            } elseif (($res.omni + $res.hermes + $res.kali) -gt 0) {
+                "Semi-Active"
+            } else {
+                "Inactive"
+            }
+            Write-Host (@{
+                status = $overall
+                omni   = if ($res.omni -eq 1) { "Running" } else { "Stopped" }
+                hermes = if ($res.hermes -eq 1) { "Running" } else { "Stopped" }
+                kali   = if ($res.kali -eq 1) { "Running" } else { "Stopped" }
+            } | ConvertTo-Json -Compress)
         }
         "Stopper" {
             Invoke-Stopper
@@ -169,8 +181,8 @@ if ($MyInvocation.InvocationName -ne ".") {
 ```
 
 ### Key Contract Rules for `.ps1` Scripts:
-1. **Dot-Sourcing Guard:** Always wrap main execution logic in `if ($MyInvocation.InvocationName -ne ".")`. This allows Rust/Tauri to dot-source the script (`. ./RunFiles/ORVIN.ps1`) and call individual `Stop-*` functions or inspect AST functions without running the script's default startup block.
-2. **Stop Function Naming:** Individual stop functions must follow the `Stop-<ServiceName>` naming convention (e.g. `Stop-Omniroute`). The Rust backend uses PowerShell AST parsing (`[System.Management.Automation.Language.Parser]`) to dynamically discover available stop functions for UI dropdowns.
+1. **Dot-Sourcing Guard (Required):** Always wrap your main execution logic in `if ($MyInvocation.InvocationName -ne ".")`. AutoRun dot-sources the script (`. ./YourScript.ps1`) to run `Stop-*` or `Invoke-Stopper` functions—**any top-level code outside this guard will execute every time AutoRun loads the script.**
+2. **Stop Function Naming & Stop-All Path:** Individual stop functions must follow the `Stop-<ServiceName>` naming convention (e.g. `Stop-Omniroute`). When you click **Stop** (Stop All), AutoRun calls **`Invoke-Stopper`** if your script defines it; **otherwise**, it calls each `Stop-*` function once (never both).
 3. **Standard Actions:** Support `-Action status`, `-Action Stopper`, and default execution (`Run`).
 
 ---

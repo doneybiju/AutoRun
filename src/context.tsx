@@ -45,6 +45,7 @@ function loadPrefs(): AppPrefs {
 interface AppContextType {
   blocks: BlockStatus[];
   blocksLoaded: boolean;
+  configError: string | null;
   setBlocks: React.Dispatch<React.SetStateAction<BlockStatus[]>>;
   selectedBlock: Block | null;
   setSelectedBlock: (block: Block | null) => void;
@@ -85,6 +86,7 @@ let toastSeq = 1;
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [blocks, setBlocks] = useState<BlockStatus[]>([]);
   const [blocksLoaded, setBlocksLoaded] = useState(false);
+  const [configError, setConfigError] = useState<string | null>(null);
   const [isOnMap, setIsOnMap] = useState<Record<string, boolean>>({});
   const [blockMetaMap, setBlockMetaMap] = useState<Record<string, BlockMeta>>({});
   const [selectedBlock, setSelectedBlock] = useState<Block | null>(null);
@@ -151,6 +153,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const refresh = useCallback(() => {
+    api
+      .getConfigError()
+      .then(setConfigError)
+      .catch(() => {});
     api
       .listBlocks()
       .then(setBlocks)
@@ -410,6 +416,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       value={{
         blocks,
         blocksLoaded,
+        configError,
         setBlocks,
         selectedBlock,
         setSelectedBlock,

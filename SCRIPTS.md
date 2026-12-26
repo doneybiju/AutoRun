@@ -48,8 +48,9 @@ function Stop-Hermes {
 ```
 
 ### Invoke-Stopper (Optional)
-If your script defines a function named `Invoke-Stopper`, AutoRun may call it as part of
-the stop-all flow. This is a convenient single entry point to stop every service at once.
+If your script defines a function named `Invoke-Stopper`, AutoRun calls **only** `Invoke-Stopper`
+when you click **Stop** (Stop All). If `Invoke-Stopper` is not defined, AutoRun calls each
+`Stop-*` function once. It never runs both.
 
 **Example:**
 ```powershell
@@ -66,24 +67,29 @@ If you define `Get-ServiceStatus`, AutoRun can parse per-service status from its
 Two output formats are supported:
 
 **Format A — JSON (Recommended):**
+Include a top-level `"status"` key (`"Active"`, `"Semi-Active"`, `"Inactive"`, or `"Failed"`) along with each service's status:
 ```powershell
 function Get-ServiceStatus {
     return @{
+        status    = "Semi-Active"
         Omniroute = "Running"
         Hermes    = "Running"
         Kali      = "Stopped"
-    } | ConvertTo-Json
+    } | ConvertTo-Json -Compress
 }
 ```
 
 **Format B — Key-Value Lines:**
 ```powershell
 function Get-ServiceStatus {
+    Write-Host "status: Semi-Active"
     Write-Host "Omniroute: Running"
     Write-Host "Hermes: Running"
     Write-Host "Kali: Stopped"
 }
 ```
+
+> **Note:** AutoRun does not match loose words inside log lines (such as `"Starting..."`). It only reads JSON output or lines beginning with `status:` / `ServiceName: Status`. Startup delays (`Start-Sleep`) and custom teardown logic belong directly inside your `.ps1` functions.
 
 Recognized status keywords (case-insensitive): `Running`, `Active`, `Online`, `Up`, `Ready`,
 `Starting`, `Pending`, `Semi-Active`, `Semi`, `Partial`, `Degraded`, `Stopped`, `Inactive`,
@@ -147,17 +153,17 @@ function Invoke-Stopper {
 # --- Optional: Status function ---
 function Get-ServiceStatus {
     return @{
+        status       = "Semi-Active"
         MyService    = "Running"
         OtherService = "Stopped"
-    } | ConvertTo-Json
+    } | ConvertTo-Json -Compress
 }
 
 # --- Main Execution Guard ---
 if ($MyInvocation.InvocationName -ne ".") {
     switch ($Action) {
         "status" {
-            $res = Get-ServiceStatus
-            Write-Host ($res | ConvertTo-Json)
+            Write-Host (Get-ServiceStatus)
         }
         Default {
             Write-Host "Running default action..."
@@ -173,14 +179,14 @@ if ($MyInvocation.InvocationName -ne ".") {
 |--------|-------------------|
 | **Run** | Executes your script with `-Action Run` (no `Start-*` functions → error) |
 | **Stop** (dropdown) | Dot-sources your script, then calls each `Stop-<Service>` function by name |
-| **Stop All** | Same as Stop, but runs every `Stop-*` function found |
+| **Stop All** | Dot-sources your script, then calls `Invoke-Stopper` if defined; otherwise calls every `Stop-*` function once |
 | **Check** | Reads script status output; parses JSON or `Service Name: Status` lines |
 
 ## Common Pitfalls
 
 1. **No `Start-*` functions** — Run button shows *"No Start functions found in script"*.
 2. **No `Stop-*` functions** — Stop dropdown is empty; nothing to stop.
-3. **Missing execution guard** (`$MyInvocation.InvocationName -ne "."`) — function detection may trigger your main logic.
+3. **Missing execution guard (`$MyInvocation.InvocationName -ne "."`)** — AutoRun dot-sources your script when calling `Stop-*` or `Invoke-Stopper`; without this guard, any top-level code in the file will run every time AutoRun loads it.
 4. **Status output not parsed** — use JSON (`ConvertTo-Json`) or `Service Name: Status` lines; unrecognized statuses show as `Stopped`.
 5. **Hardcoded paths** — use relative paths or environment variables inside your script so it works on other users' machines.
 

@@ -39,3 +39,15 @@ export interface StopFunctionInfo {
   script_path: string;
   stop_functions: string[];
 }
+
+export interface ImportBlockPreview {
+  name: string;
+  kind: BlockKind;
+  script_path: string;
+  command?: string | null;
+  working_dir?: string | null;
+  requested_auto_start: boolean;
+  script_exists: boolean;
+  start_functions: string[];
+  stop_functions: string[];
+}

@@ -67,10 +67,19 @@ function Get-ServiceStatus {
         }
     }
 
+    $overallStatus = if ($demoStatus -eq "Running" -and $workerStatus -eq "Running") {
+        "Active"
+    } elseif ($demoStatus -eq "Running" -or $workerStatus -eq "Running") {
+        "Semi-Active"
+    } else {
+        "Inactive"
+    }
+
     return @{
+        status      = $overallStatus
         DemoService = $demoStatus
         WorkerTask  = $workerStatus
-    } | ConvertTo-Json
+    } | ConvertTo-Json -Compress
 }
 
 # --- Main Execution Guard ---

@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import type { AppPrefs } from '../context';
+import type { ImportBlockPreview } from '../types';
 import { api } from '../api';
 
 interface Props {
@@ -8,7 +9,7 @@ interface Props {
   onOpenQuickStart: () => void;
   onOpenScriptGuide: () => void;
   onCheckForUpdates: () => Promise<void>;
-  onImported: () => void;
+  onPreviewImport: (items: ImportBlockPreview[]) => void;
   onNotify: (message: string, type?: 'info' | 'success' | 'warning' | 'error') => void;
   onClose: () => void;
 }
@@ -19,7 +20,7 @@ export default function SettingsModal({
   onOpenQuickStart,
   onOpenScriptGuide,
   onCheckForUpdates,
-  onImported,
+  onPreviewImport,
   onNotify,
   onClose,
 }: Props) {
@@ -82,10 +83,8 @@ export default function SettingsModal({
   const handleImport = async () => {
     setBusyTransfer(true);
     try {
-      const count = await api.importBlocksJson();
-      onImported();
-      onNotify(`Imported ${count} block${count === 1 ? '' : 's'}`, 'success');
-      onClose();
+      const previews = await api.previewImportBlocksJson();
+      onPreviewImport(previews);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       if (!msg.toLowerCase().includes('canceled')) {

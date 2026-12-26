@@ -1,7 +1,10 @@
 import { invoke } from '@tauri-apps/api/core';
-import type { Block, BlockStatus, StopFunctionInfo } from './types';
+import type { Block, BlockStatus, ImportBlockPreview, StopFunctionInfo } from './types';
 
 export const api = {
+  async getConfigError(): Promise<string | null> {
+    return await invoke('get_config_error');
+  },
   async listBlocks(): Promise<BlockStatus[]> {
     return await invoke('list_blocks');
   },
@@ -52,8 +55,11 @@ export const api = {
   async exportBlocksJson(): Promise<string> {
     return await invoke('export_blocks_json');
   },
-  async importBlocksJson(): Promise<number> {
-    return await invoke('import_blocks_json');
+  async previewImportBlocksJson(): Promise<ImportBlockPreview[]> {
+    return await invoke('preview_import_blocks_json');
+  },
+  async confirmImportBlocks(blocksToImport: Block[]): Promise<number> {
+    return await invoke('confirm_import_blocks', { blocksToImport });
   },
   async setAutoStart(id: string, autoStart: boolean): Promise<void> {
     await invoke('set_auto_start', { id, autoStart });

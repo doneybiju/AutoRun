@@ -1855,6 +1855,126 @@ body {
   transition: width 0.2s ease;
 }
 
+/* Import Preview Modal */
+.import-preview-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.import-preview-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid var(--border-subtle);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.import-preview-card.selected {
+  border-color: rgba(59, 130, 246, 0.45);
+  background: rgba(20, 30, 51, 0.92);
+}
+
+.import-preview-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.import-preview-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.import-preview-name {
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: #fff;
+}
+
+.import-kind-badge {
+  font-size: 0.65rem;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.import-kind-badge.script {
+  color: #93c5fd;
+  background: rgba(59, 130, 246, 0.14);
+  border: 1px solid rgba(59, 130, 246, 0.35);
+}
+
+.import-kind-badge.command {
+  color: #34d399;
+  background: var(--green-soft);
+  border: 1px solid var(--green-border);
+}
+
+.import-warn-badge {
+  font-size: 0.65rem;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  color: #fde68a;
+  background: var(--amber-soft);
+  border: 1px solid var(--amber-border);
+}
+
+.import-preview-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-left: 22px;
+}
+
+.import-detail-label {
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.import-detail-code {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  color: #e2e8f0;
+  background: #060a14;
+  border: 1px solid var(--border-subtle);
+  border-radius: 7px;
+  padding: 6px 9px;
+  word-break: break-all;
+}
+
+.import-detail-sub {
+  font-size: 0.74rem;
+  color: var(--text-secondary);
+}
+
+.import-detail-sub code {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  color: #cbd5e1;
+}
+
+.import-fn-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 2px;
+}
+
 /* PS1 File Dropzone */
 .file-dropzone {
   display: flex;

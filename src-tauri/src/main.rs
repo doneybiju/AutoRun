@@ -36,12 +36,18 @@ fn main() {
                 *config_dir = Some(dir.clone());
                 drop(config_dir);
 
-                let blocks = state::AppState::load_blocks(&dir);
-                let mut blocks_lock = state.blocks.lock().unwrap();
-                for block in blocks.values() {
-                    blocks_lock.insert(block.id.clone(), block.clone());
+                match state::AppState::load_blocks(&dir) {
+                    Ok(blocks) => {
+                        let mut blocks_lock = state.blocks.lock().unwrap();
+                        for block in blocks.values() {
+                            blocks_lock.insert(block.id.clone(), block.clone());
+                        }
+                    }
+                    Err(err) => {
+                        eprintln!("Failed to load blocks.json: {err}");
+                        *state.load_error.lock().unwrap() = Some(err);
+                    }
                 }
-                drop(blocks_lock);
 
                 // Auto-start blocks marked with auto_start
                 let blocks = state.blocks.lock().unwrap();
@@ -100,6 +106,7 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            commands::get_config_error,
             commands::list_blocks,
             commands::get_block,
             commands::create_block,
@@ -122,7 +129,8 @@ fn main() {
             commands::get_block_logs,
             commands::clear_block_logs,
             commands::export_blocks_json,
-            commands::import_blocks_json,
+            commands::preview_import_blocks_json,
+            commands::confirm_import_blocks,
             commands::reorder_blocks,
         ])
         .run(tauri::generate_context!())

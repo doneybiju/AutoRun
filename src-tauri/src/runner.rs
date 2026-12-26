@@ -3,13 +3,14 @@ use std::os::windows::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use crate::state::{AppState, LogBuffer};
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, STILL_ACTIVE};
+use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE, STILL_ACTIVE};
 use windows_sys::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, JOBOBJECT_BASIC_LIMIT_INFORMATION,
-    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, SetInformationJobObject, TerminateJobObject,
+    AssignProcessToJobObject, CreateJobObjectW, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JobObjectExtendedLimitInformation, SetInformationJobObject,
+    TerminateJobObject,
 };
 use windows_sys::Win32::System::Threading::{
-    GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA,
     PROCESS_TERMINATE, TerminateProcess,
 };
 
@@ -56,6 +57,70 @@ fn spawn_pipe_reader<R: std::io::Read + Send + 'static>(
     });
 }
 
+fn log_job_error(log_buf: Option<&LogBuffer>, msg: String) {
+    eprintln!("{msg}");
+    if let Some(buf) = log_buf {
+        AppState::push_log_line(buf, format!("[stderr] {msg}"));
+    }
+}
+
+fn assign_kill_on_close_job(pid: u32, log_buf: Option<&LogBuffer>) -> HANDLE {
+    unsafe {
+        let job = CreateJobObjectW(std::ptr::null_mut(), std::ptr::null());
+        if job.is_null() {
+            log_job_error(
+                log_buf,
+                format!("CreateJobObjectW failed for PID {pid} (err {})", GetLastError()),
+            );
+            return std::ptr::null_mut();
+        }
+
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let ok = SetInformationJobObject(
+            job,
+            JobObjectExtendedLimitInformation,
+            &info as *const _ as *const _,
+            std::mem::size_of_val(&info) as u32,
+        );
+        if ok == 0 {
+            log_job_error(
+                log_buf,
+                format!(
+                    "SetInformationJobObject(Extended) failed for PID {pid} (err {})",
+                    GetLastError()
+                ),
+            );
+        }
+
+        let process_handle = OpenProcess(
+            PROCESS_SET_QUOTA | PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION,
+            0,
+            pid,
+        );
+        if process_handle.is_null() {
+            log_job_error(
+                log_buf,
+                format!("OpenProcess failed for PID {pid} (err {})", GetLastError()),
+            );
+        } else {
+            let assigned = AssignProcessToJobObject(job, process_handle);
+            if assigned == 0 {
+                log_job_error(
+                    log_buf,
+                    format!(
+                        "AssignProcessToJobObject failed for PID {pid} (err {})",
+                        GetLastError()
+                    ),
+                );
+            }
+            CloseHandle(process_handle);
+        }
+
+        job
+    }
+}
+
 pub struct Runner;
 
 impl Runner {
@@ -91,34 +156,16 @@ impl Runner {
         let mut child = command.spawn().map_err(|e| format!("Failed to spawn script {script_path}: {e}"))?;
         let pid = child.id();
 
-        if let Some(buf) = log_buf {
+        if let Some(buf) = log_buf.as_ref() {
             if let Some(stdout) = child.stdout.take() {
                 spawn_pipe_reader(stdout, buf.clone(), "stdout");
             }
             if let Some(stderr) = child.stderr.take() {
-                spawn_pipe_reader(stderr, buf, "stderr");
+                spawn_pipe_reader(stderr, buf.clone(), "stderr");
             }
         }
 
-        let job_handle = unsafe {
-            let job = CreateJobObjectW(std::ptr::null_mut(), std::ptr::null());
-            if !job.is_null() {
-                let mut info: JOBOBJECT_BASIC_LIMIT_INFORMATION = std::mem::zeroed();
-                info.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-                SetInformationJobObject(
-                    job,
-                    windows_sys::Win32::System::JobObjects::JobObjectBasicLimitInformation,
-                    &info as *const _ as *const _,
-                    std::mem::size_of::<JOBOBJECT_BASIC_LIMIT_INFORMATION>() as u32,
-                );
-                let process_handle = OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-                if !process_handle.is_null() {
-                    AssignProcessToJobObject(job, process_handle);
-                    CloseHandle(process_handle);
-                }
-            }
-            job
-        };
+        let job_handle = assign_kill_on_close_job(pid, log_buf.as_ref());
 
         *status_arc.lock().unwrap() = crate::state::ServiceStatus::Running;
 
@@ -187,38 +234,16 @@ impl Runner {
         let mut child = command.spawn().map_err(|e| format!("Failed to spawn command: {e}"))?;
         let pid = child.id();
 
-        if let Some(buf) = log_buf {
+        if let Some(buf) = log_buf.as_ref() {
             if let Some(stdout) = child.stdout.take() {
                 spawn_pipe_reader(stdout, buf.clone(), "stdout");
             }
             if let Some(stderr) = child.stderr.take() {
-                spawn_pipe_reader(stderr, buf, "stderr");
+                spawn_pipe_reader(stderr, buf.clone(), "stderr");
             }
         }
 
-        let job_handle = unsafe {
-            let job = CreateJobObjectW(std::ptr::null_mut(), std::ptr::null());
-            if !job.is_null() {
-                let mut info: JOBOBJECT_BASIC_LIMIT_INFORMATION = std::mem::zeroed();
-                info.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-                SetInformationJobObject(
-                    job,
-                    windows_sys::Win32::System::JobObjects::JobObjectBasicLimitInformation,
-                    &info as *const _ as *const _,
-                    std::mem::size_of::<JOBOBJECT_BASIC_LIMIT_INFORMATION>() as u32,
-                );
-                let process_handle = OpenProcess(
-                    PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION,
-                    0,
-                    pid,
-                );
-                if !process_handle.is_null() {
-                    AssignProcessToJobObject(job, process_handle);
-                    CloseHandle(process_handle);
-                }
-            }
-            job
-        };
+        let job_handle = assign_kill_on_close_job(pid, log_buf.as_ref());
 
         Ok(ServiceHandle {
             pid,
@@ -263,38 +288,16 @@ impl Runner {
         let mut child = command.spawn().map_err(|e| format!("Failed to start command \"{trimmed}\": {e}"))?;
         let pid = child.id();
 
-        if let Some(buf) = log_buf {
+        if let Some(buf) = log_buf.as_ref() {
             if let Some(stdout) = child.stdout.take() {
                 spawn_pipe_reader(stdout, buf.clone(), "stdout");
             }
             if let Some(stderr) = child.stderr.take() {
-                spawn_pipe_reader(stderr, buf, "stderr");
+                spawn_pipe_reader(stderr, buf.clone(), "stderr");
             }
         }
 
-        let job_handle = unsafe {
-            let job = CreateJobObjectW(std::ptr::null_mut(), std::ptr::null());
-            if !job.is_null() {
-                let mut info: JOBOBJECT_BASIC_LIMIT_INFORMATION = std::mem::zeroed();
-                info.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-                SetInformationJobObject(
-                    job,
-                    windows_sys::Win32::System::JobObjects::JobObjectBasicLimitInformation,
-                    &info as *const _ as *const _,
-                    std::mem::size_of::<JOBOBJECT_BASIC_LIMIT_INFORMATION>() as u32,
-                );
-                let process_handle = OpenProcess(
-                    PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION,
-                    0,
-                    pid,
-                );
-                if !process_handle.is_null() {
-                    AssignProcessToJobObject(job, process_handle);
-                    CloseHandle(process_handle);
-                }
-            }
-            job
-        };
+        let job_handle = assign_kill_on_close_job(pid, log_buf.as_ref());
 
         *status_arc.lock().unwrap() = crate::state::ServiceStatus::Running;
 
@@ -341,14 +344,18 @@ impl Runner {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status();
-        unsafe {
-            let p = OpenProcess(PROCESS_TERMINATE, 0, handle.pid);
-            if !p.is_null() {
-                TerminateProcess(p, 1);
-                CloseHandle(p);
+        if Self::is_running(handle.pid) {
+            unsafe {
+                let p = OpenProcess(PROCESS_TERMINATE, 0, handle.pid);
+                if !p.is_null() {
+                    TerminateProcess(p, 1);
+                    CloseHandle(p);
+                }
             }
         }
-        *handle.status.lock().unwrap() = crate::state::ServiceStatus::Stopped;
+        if !Self::is_running(handle.pid) {
+            *handle.status.lock().unwrap() = crate::state::ServiceStatus::Stopped;
+        }
     }
 
     pub fn is_running(pid: u32) -> bool {

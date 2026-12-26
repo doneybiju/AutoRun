@@ -6,9 +6,10 @@ import SettingsModal from './components/SettingsModal';
 import QuickStartCard from './components/QuickStartCard';
 import ScriptGuideModal from './components/ScriptGuideModal';
 import UpdateModal from './components/UpdateModal';
+import ImportPreviewModal from './components/ImportPreviewModal';
 import { check, type Update } from '@tauri-apps/plugin-updater';
 import { AppProvider, useApp } from './context';
-import type { BlockStatus } from './types';
+import type { Block, BlockStatus, ImportBlockPreview } from './types';
 import { api } from './api';
 import { ErrorBoundary } from './ErrorBoundary';
 
@@ -16,6 +17,7 @@ function DashboardBody() {
   const {
     blocks,
     blocksLoaded,
+    configError,
     handleRun,
     handleStop,
     handleSaveBlock,
@@ -49,6 +51,7 @@ function DashboardBody() {
   const [quickStartOpen, setQuickStartOpen] = React.useState(false);
   const [scriptGuideOpen, setScriptGuideOpen] = React.useState(false);
   const [availableUpdate, setAvailableUpdate] = React.useState<Update | null>(null);
+  const [importPreviewItems, setImportPreviewItems] = React.useState<ImportBlockPreview[] | null>(null);
 
   const checkForUpdates = React.useCallback(
     async (silent = false) => {
@@ -244,6 +247,26 @@ function DashboardBody() {
 
       {/* Main Workspace */}
       <main className="workspace">
+        {configError && (
+          <div className="inline-banner error" style={{ marginBottom: '16px' }}>
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              style={{ flexShrink: 0, marginTop: '1px' }}
+            >
+              <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
+              <line x1="12" y1="9" x2="12" y2="13" />
+              <line x1="12" y1="17" x2="12.01" y2="17" />
+            </svg>
+            <div className="inline-banner-text">
+              <strong>Config Load Error:</strong> {configError}
+            </div>
+          </div>
+        )}
         <div className="workspace-meta">
           <div className="hint-chip">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
@@ -340,7 +363,10 @@ function DashboardBody() {
             setScriptGuideOpen(true);
           }}
           onCheckForUpdates={() => checkForUpdates(false)}
-          onImported={refreshBlocks}
+          onPreviewImport={(items) => {
+            setSettingsOpen(false);
+            setImportPreviewItems(items);
+          }}
           onNotify={showToast}
           onClose={() => setSettingsOpen(false)}
         />
@@ -358,6 +384,23 @@ function DashboardBody() {
           update={availableUpdate}
           onClose={() => setAvailableUpdate(null)}
           onNotify={showToast}
+        />
+      )}
+
+      {importPreviewItems && (
+        <ImportPreviewModal
+          items={importPreviewItems}
+          onClose={() => setImportPreviewItems(null)}
+          onConfirm={async (blocksToImport: Block[]) => {
+            try {
+              const count = await api.confirmImportBlocks(blocksToImport);
+              setImportPreviewItems(null);
+              refreshBlocks();
+              showToast(`Imported ${count} block${count === 1 ? '' : 's'} (Auto-Start OFF)`, 'success');
+            } catch (e) {
+              showToast(`Import failed: ${e instanceof Error ? e.message : String(e)}`, 'error');
+            }
+          }}
         />
       )}
 
